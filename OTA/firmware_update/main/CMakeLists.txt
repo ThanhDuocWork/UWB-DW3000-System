@@ -1,4 +1,7 @@
 set(update_sources firmware_update.cpp)
+if(SWAP_BOARD_ROLE STREQUAL "anchor")
+    list(APPEND update_sources pi_status_uart.cpp)
+endif()
 if(SWAP_BOARD_ROLE STREQUAL "anchor" AND SWAP_VARIANT STREQUAL "B")
     list(APPEND update_sources anchor_radio.cpp)
 endif()
@@ -8,7 +11,10 @@ endif()
 idf_component_register(SRCS ${update_sources}
     INCLUDE_DIRS "../../boot_swap"
     PRIV_REQUIRES esp_app_format bootloader_support esp_partition spi_flash log console
-                  esp_wifi esp_netif esp_event esp_http_client freertos nvs_flash mbedtls)
+                  esp_wifi esp_netif esp_event esp_http_client freertos nvs_flash mbedtls esp_driver_uart)
+if(SWAP_BOARD_ROLE STREQUAL "anchor")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ENABLE_PI_STATUS=1)
+endif()
 if(SWAP_BOARD_ROLE STREQUAL "anchor" AND SWAP_VARIANT STREQUAL "A")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ENABLE_OTA_PROBE=1)
 endif()

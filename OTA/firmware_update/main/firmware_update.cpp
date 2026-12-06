@@ -1,8 +1,13 @@
 #include <cstring>
 #include <inttypes.h>
+#include <memory>
+#include <new>
 
 #include "boot_flash_adapter.h"
 #include "firmware_update_config.h"
+#ifdef ENABLE_PI_STATUS
+#include "pi_status_uart.h"
+#endif
 #ifdef ENABLE_ANCHOR_RADIO
 #include "anchor_radio.h"
 #endif
@@ -28,12 +33,19 @@ constexpr char PROJECT_NAME[] = "uwb_swap_" SWAP_BOARD_ROLE;
 
 bool checked_layout(boot_swap::Partition *parts, char (*labels)[17])
 {
-    alignas(4) uint8_t raw[ESP_PARTITION_TABLE_MAX_LEN]{};
+    // Boot calls this on the small ESP-IDF main task stack.
+    static_assert(ESP_PARTITION_TABLE_MAX_LEN % sizeof(esp_partition_info_t) == 0);
+    std::unique_ptr<esp_partition_info_t[]> entries(new (std::nothrow)
+        esp_partition_info_t[ESP_PARTITION_TABLE_MAX_LEN / sizeof(esp_partition_info_t)]);
+    if (!entries) {
+        ESP_LOGE(TAG, "No heap for partition table verification");
+        return false;
+    }
+    auto *table = entries.get();
     uint32_t flash_size = 0;
     if (esp_flash_get_size(nullptr, &flash_size) != ESP_OK ||
-        esp_flash_read(nullptr, raw, ESP_PARTITION_TABLE_OFFSET, sizeof(raw)) != ESP_OK)
+        esp_flash_read(nullptr, table, ESP_PARTITION_TABLE_OFFSET, ESP_PARTITION_TABLE_MAX_LEN) != ESP_OK)
         return false;
-    const auto *table = reinterpret_cast<const esp_partition_info_t *>(raw);
     int count = 0;
     if (esp_partition_table_verify(table, true, &count) != ESP_OK ||
         count != static_cast<int>(sizeof(boot_swap::kLayout) /
@@ -146,6 +158,9 @@ int swap_command(int, char **)
         return 1;
     }
     ESP_LOGW(TAG, "Swap request committed; resetting into bootloader");
+#ifdef ENABLE_PI_STATUS
+    pi_status::publish(pi_status::State::SwapRequested);
+#endif
     esp_restart();
     return 0;
 }
@@ -178,6 +193,9 @@ int confirm_command(int, char **)
         return 1;
     }
     ESP_LOGI(TAG, "Firmware B confirmed; swap is now Idle");
+#ifdef ENABLE_PI_STATUS
+    pi_status::publish(pi_status::State::Confirmed);
+#endif
     return 0;
 }
 
@@ -215,6 +233,9 @@ int provision_command(int argc, char **argv)
         return 1;
     }
     ESP_LOGI(TAG, "Journal provision PASS: Idle; swap command available");
+#ifdef ENABLE_PI_STATUS
+    pi_status::publish(pi_status::State::Idle);
+#endif
     return 0;
 }
 }  // namespace
@@ -245,6 +266,16 @@ extern "C" void app_main()
              static_cast<int>(esp_reset_reason()));
     log_slot("Primary", PRIMARY_ADDRESS);
     log_slot("Secondary", SECONDARY_ADDRESS);
+#ifdef ENABLE_PI_STATUS
+    auto initial = pi_status::State::Error;
+    if (actual_layout_valid() && app_core().load()) {
+        using Mode = boot_swap::BootCore::Mode;
+        if (app_core().mode() == Mode::Trial) initial = pi_status::State::Trial;
+        if (app_core().mode() == Mode::Idle)
+            initial = running_is("B.1") ? pi_status::State::Confirmed : pi_status::State::Idle;
+    }
+    pi_status::start(initial);
+#endif
 #ifdef ENABLE_ANCHOR_RADIO
     anchor_radio::start();
 #endif

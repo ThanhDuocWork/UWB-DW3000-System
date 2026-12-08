@@ -16,15 +16,34 @@ void worker(void *)
     Decoder parser;
     uint8_t input[64], output[64];
     const auto *app = esp_app_get_description();
+#ifdef PI_UART_DIAG
+    TickType_t last_probe = xTaskGetTickCount();
+    ESP_LOGW("pi_uart", "DIAG active: unsolicited B2 every second");
+#endif
     for (;;) {
         int count = uart_read_bytes(port, input, sizeof(input), pdMS_TO_TICKS(100));
+#ifdef PI_UART_DIAG
+        const TickType_t now = xTaskGetTickCount();
+        if (now - last_probe >= pdMS_TO_TICKS(1000)) {
+            last_probe = now;
+            static constexpr uint8_t probe[] = {
+                0xaa, 0x55, 0xb2, 0x0e, 0, 0, 0, 0, 3, 'A', '.', '1',
+                6, 'a', 'n', 'c', 'h', 'o', 'r', 0xd0, 0x8d
+            };
+            const int sent = uart_write_bytes(port, probe, sizeof(probe));
+            ESP_LOGI("pi_uart", "DIAG probe TX driver=%d/%u", sent, unsigned(sizeof(probe)));
+        }
+        if (count > 0) ESP_LOG_BUFFER_HEX("pi_uart_rx", input, count);
+#endif
         if (count <= 0) { parser.reset(); continue; }
-        for (int i = 0; i < count; ++i) parser.push(input[i], [&](uint8_t cmd, uint8_t reason) {
-            uint8_t nack[] = {cmd, reason};
-            size_t n = reason ? encode(output, 0xff, nack, sizeof(nack)) :
-                status_frame(output, uint8_t(snapshot.load()), app->version,
-                             strnlen(app->version, sizeof(app->version)));
-            if (uart_write_bytes(port, output, n) != int(n))
+        ESP_LOGI("pi_uart", "UART2 RX bytes=%d", count);
+        for (int i = 0; i < count; ++i) parser.push(input[i], [&](uint8_t cmd, uint8_t reason, const uint8_t *payload) {
+            const auto n = reply_frame(output, cmd, reason, payload, uint8_t(snapshot.load()),
+                                       app->version, strnlen(app->version, sizeof(app->version)));
+            const int written = uart_write_bytes(port, output, n);
+            ESP_LOGI("pi_uart", "RX cmd=0x%02X reason=%u; TX cmd=0x%02X driver=%d/%u",
+                     unsigned(cmd), unsigned(reason), unsigned(output[2]), written, unsigned(n));
+            if (written != int(n))
                 ESP_LOGW("pi_uart", "Incomplete UART2 response");
         });
     }

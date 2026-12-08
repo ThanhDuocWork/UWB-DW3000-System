@@ -40,12 +40,29 @@ inline size_t status_frame(uint8_t *out, uint8_t state, const char *version, siz
     return encode(out, 0xb2, payload, 11 + version_len);
 }
 
+inline size_t reply_frame(uint8_t *out, uint8_t cmd, uint8_t reason, const uint8_t *payload,
+                          uint8_t state, const char *version, size_t version_len)
+{
+    if (reason) {
+        const uint8_t nack[] = {cmd, reason};
+        return encode(out, 0xff, nack, sizeof(nack));
+    }
+    if (cmd == 0x31) {
+        // Refusal-only milestone: never acknowledge an update we cannot start.
+        const bool same = payload[0] == version_len &&
+                          std::memcmp(payload + 1, version, version_len) == 0;
+        const uint8_t result = same ? 2 : 3;
+        return encode(out, 0xb1, &result, 1);
+    }
+    return status_frame(out, state, version, version_len);
+}
+
 class Decoder {
     uint8_t bytes[519]{};
     size_t used = 0;
 public:
     void reset() { used = 0; }
-    // Callback reason: zero for GET_STATUS, otherwise a protocol NACK reason.
+    // Payload is valid only during the callback; nonzero reason means NACK.
     template<class F> void push(uint8_t b, F report)
     {
         if (!used && b != 0xaa) return;
@@ -60,9 +77,14 @@ public:
         reset();
         if (cmd == 0xff || (cmd >> 4) == 0xb || (cmd >> 4) == 7) return;
         if (bytes[n+5] != uint8_t(crc) || bytes[n+6] != uint8_t(crc >> 8))
-            report(cmd, 3);
-        else if (cmd == 0x32) report(cmd, n ? 1 : 0);
-        else if ((cmd >> 4) != 5) report(cmd, 2);
+            report(cmd, 3, bytes + 5);
+        else if (cmd == 0x31) {
+            const auto *p = bytes + 5;
+            const bool valid = n >= 2 && p[0] != 0 && size_t(p[0]) + 2 <= n &&
+                               size_t(p[0]) + 2 + p[1 + p[0]] == n;
+            report(cmd, valid ? 0 : 1, p);
+        } else if (cmd == 0x32) report(cmd, n ? 1 : 0, bytes + 5);
+        else if ((cmd >> 4) != 5) report(cmd, 2, bytes + 5);
     }
 };
 }

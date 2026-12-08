@@ -6,9 +6,12 @@ int main()
     pi_status::Decoder parser;
     int count = 0;
     unsigned last = 0;
+    uint8_t reply[64]{};
+    size_t reply_len = 0;
     auto feed = [&](const uint8_t *bytes, size_t n) {
-        while (n--) parser.push(*bytes++, [&](uint8_t cmd, uint8_t reason) {
+        while (n--) parser.push(*bytes++, [&](uint8_t cmd, uint8_t reason, const uint8_t *payload) {
             ++count; last = (unsigned(cmd) << 8) | reason;
+            reply_len = pi_status::reply_frame(reply, cmd, reason, payload, 0, "A.1", 3);
         });
     };
     const uint8_t noise[] = {0, 0xaa, 0xaa, 0x55, 0x32, 1, 2};
@@ -29,5 +32,17 @@ int main()
     const uint8_t trial[] = {0xaa,0x55,0xb2,14,0,4,100,0,3,65,46,50,6,97,110,99,104,111,114,0x15,0xca};
     if (pi_status::status_frame(out, 4, "A.2", 3) != sizeof(trial) ||
         std::memcmp(out, trial, sizeof(trial))) return EXIT_FAILURE;
+    uint8_t target[] = {3,'A','.','1',0};
+    const uint8_t same[] = {0xaa,0x55,0xb1,1,0,2,0xd7,0x14};
+    request[5] ^= 1; // Restore valid GET_STATUS.
+    for (int i = 0; i < 3; ++i) {
+        if (i == 1) target[0] = 8; // Truncated version.
+        if (i == 2) { target[0] = 3; target[4] = 1; } // Truncated URL.
+        feed(out, pi_status::encode(out, 0x31, target, sizeof(target)));
+        if (i == 0 && (reply_len != sizeof(same) || std::memcmp(reply, same, sizeof(same)))) return EXIT_FAILURE;
+        if (i && (reply_len != 9 || reply[2] != 0xff || reply[5] != 0x31 || reply[6] != 1)) return EXIT_FAILURE;
+        feed(request, sizeof(request));
+        if (reply_len != sizeof(expected) || std::memcmp(reply, expected, sizeof(expected))) return EXIT_FAILURE;
+    }
     return EXIT_SUCCESS;
 }

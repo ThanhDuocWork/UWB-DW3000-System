@@ -34,7 +34,13 @@ uwb::Frame control_frame(uwb::FrameType type, uint16_t local, const Session &ses
     return frame;
 }
 
-dw3000::TxOptions wait_for_reply()
+uint32_t delayed_reply_time_high32(uint64_t rx_timestamp_dtu)
+{
+    return static_cast<uint32_t>(
+        ((rx_timestamp_dtu + REPLY_DELAY_UUS * UUS_TO_DTU) & TIME_MASK) >> 8U);
+}
+
+dw3000::TxOptions make_reply_expected_tx_options()
 {
     dw3000::TxOptions options{};
     options.response_expected = true;
@@ -102,7 +108,7 @@ bool run_initiator(Session &session, uint16_t local, uint16_t peer)
     }
     session.phase = Phase::WaitResponse;
     const uwb::Frame poll = control_frame(uwb::FrameType::Poll, local, session);
-    if (!uwb::send(poll, wait_for_reply(), &session.time.t1)) {
+    if (!uwb::send(poll, make_reply_expected_tx_options(), &session.time.t1)) {
         return abort_exchange(session, "POLL TX");
     }
     uwb::Frame response{};
@@ -116,8 +122,7 @@ bool run_initiator(Session &session, uint16_t local, uint16_t peer)
     session.phase = Phase::SendFinal;
     dw3000::TxOptions final_tx{};
     final_tx.delayed = true;
-    final_tx.delayed_time_high32 = static_cast<uint32_t>(
-        ((session.time.t4 + REPLY_DELAY_UUS * UUS_TO_DTU) & TIME_MASK) >> 8U);
+    final_tx.delayed_time_high32 = delayed_reply_time_high32(session.time.t4);
     if (!dw3000::predict_delayed_tx_timestamp(final_tx.delayed_time_high32, &session.time.t5)) {
         return abort_exchange(session, "FINAL timestamp prediction");
     }
@@ -156,10 +161,9 @@ Measurement run_responder(Session &session, uint16_t local)
     session.sequence = poll.payload[1];
     session.phase = Phase::WaitFinal;
 
-    auto response_tx = wait_for_reply();
+    auto response_tx = make_reply_expected_tx_options();
     response_tx.delayed = true;
-    response_tx.delayed_time_high32 = static_cast<uint32_t>(
-        ((session.time.t2 + REPLY_DELAY_UUS * UUS_TO_DTU) & TIME_MASK) >> 8U);
+    response_tx.delayed_time_high32 = delayed_reply_time_high32(session.time.t2);
     const uwb::Frame response = control_frame(uwb::FrameType::Response, local, session);
     if (!uwb::send(response, response_tx, &session.time.t3)) {
         (void)abort_exchange(session, "RESPONSE delayed TX");
@@ -188,6 +192,14 @@ Measurement run_responder(Session &session, uint16_t local)
              static_cast<unsigned long long>(t.t2), static_cast<unsigned long long>(t.t3),
              static_cast<unsigned long long>(t.t6));
     const Measurement result = calculate_measurement(t);
+    // Use the same 40-bit wrap handling as calculate_measurement().
+    UWB_LOGI(TAG, LOG_FLAG_EXCHANGE,
+             "DS-TWR intervals seq=%u peer=%u Ra_dtu=%llu Rb_dtu=%llu Da_dtu=%llu Db_dtu=%llu",
+             static_cast<unsigned>(session.sequence), static_cast<unsigned>(session.peer),
+             static_cast<unsigned long long>((t.t4 - t.t1) & TIME_MASK),
+             static_cast<unsigned long long>((t.t6 - t.t3) & TIME_MASK),
+             static_cast<unsigned long long>((t.t5 - t.t4) & TIME_MASK),
+             static_cast<unsigned long long>((t.t3 - t.t2) & TIME_MASK));
     if (!result.valid) {
         UWB_LOGE(TAG, "RANGE rejected seq=%u tof_dtu=%.3f distance_m=%.3f",
                  static_cast<unsigned>(session.sequence), result.tof_dtu, result.distance_m);

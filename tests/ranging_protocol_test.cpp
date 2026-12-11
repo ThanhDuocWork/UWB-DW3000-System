@@ -12,6 +12,8 @@ uint64_t incoming_ts[2]{};
 uwb::Frame sent[2]{};
 unsigned received_count = 0, sent_count = 0, input_count = 0;
 bool fail_tx = false;
+uint32_t delayed_tx_high32 = 0;
+uint64_t poll_tx = 10000U;
 uint64_t predicted = 0;
 uint64_t response_tx = 0;
 
@@ -19,6 +21,8 @@ void reset_mock()
 {
     received_count = sent_count = input_count = 0;
     fail_tx = false;
+    delayed_tx_high32 = 0;
+    poll_tx = 10000U;
 }
 
 uwb::Frame control(uwb::FrameType type, uint16_t src, uint16_t dst, uint8_t seq)
@@ -53,9 +57,10 @@ bool send(const Frame &frame, const dw3000::TxOptions &options, uint64_t *timest
 {
     if (fail_tx || sent_count >= 2) return false;
     sent[sent_count++] = frame;
+    if (options.delayed) delayed_tx_high32 = options.delayed_time_high32;
     if (frame.type == FrameType::Poll) {
         if (!options.response_expected || options.delayed) return false;
-        *timestamp = 10000U;
+        *timestamp = poll_tx;
     } else if (frame.type == FrameType::Response) {
         if (!options.response_expected || !options.delayed) return false;
         *timestamp = response_tx;
@@ -113,6 +118,7 @@ int main()
     CHECK(ranging::run_initiator(session, 1U, 100U));
     CHECK(session.phase == ranging::Phase::Complete && sent_count == 2);
     CHECK(sent[1].type == uwb::FrameType::Final);
+    CHECK(delayed_tx_high32 == 24518750U);
     CHECK(ranging::decode_final(sent[1], decoded));
     CHECK(decoded.t5 == predicted && session.time.t5 == predicted);
 
@@ -145,6 +151,7 @@ int main()
     CHECK(measurement.valid && measurement.distance_m > 4.69 &&
           measurement.distance_m < 4.70);
     CHECK(session.phase == ranging::Phase::Complete);
+    CHECK(delayed_tx_high32 == 12800273U);
 
     reset_mock();
     input_count = 1; // Drop FINAL.
@@ -159,5 +166,20 @@ int main()
     incoming[1].src = 1U;
     input_count = 2; // Recovery after failure.
     CHECK(ranging::run_responder(session, 100U).valid);
+
+    reset_mock();
+    ranging::Session rollover{};
+    ranging::reset_session(rollover, 37U, 100U);
+    poll_tx = 0xFE80000000ULL;
+    incoming[0] = control(uwb::FrameType::Response, 100U, 1U, 37U);
+    incoming_ts[0] = 0xFF3CB013ABULL;
+    input_count = 1;
+    CHECK(ranging::run_initiator(rollover, 1U, 100U));
+    CHECK(sent_count == 2 && sent[1].type == uwb::FrameType::Final);
+    // Adding the 0xC3500000 DTU reply delay crosses the wrap to 0x13AB.
+    CHECK(delayed_tx_high32 == 0x13U);
+    CHECK(ranging::decode_final(sent[1], decoded));
+    // Hardware aligns to 0x1200; the mock antenna delay adds 0x4001 DTU.
+    CHECK(decoded.t4 == 0xFF3CB013ABULL && decoded.t5 == 0x5201U);
     return 0;
 }

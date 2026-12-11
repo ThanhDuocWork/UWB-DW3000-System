@@ -11,6 +11,8 @@ add_executable(ranging_math_test
 target_include_directories(ranging_math_test PRIVATE ${ROOT}/components/ranging/include)
 add_test(NAME ranging_math COMMAND ranging_math_test)
 
+add_subdirectory(app_log)
+
 add_executable(ranging_protocol_test
     ranging_protocol_test.cpp
     ${ROOT}/components/ranging/src/ranging_protocol.cpp
@@ -23,3 +25,9 @@ target_include_directories(ranging_protocol_test PRIVATE
     ${ROOT}/components/drivers/dw3000/include
     ${ROOT}/components/utils/include)
 add_test(NAME ranging_protocol COMMAND ranging_protocol_test)
+
+add_executable(dw3000_fault_test dw3000_fault_test.cpp)
+target_include_directories(dw3000_fault_test PRIVATE
+    ${ROOT}/components/drivers/dw3000/include
+    ${ROOT}/components/utils/include)
+add_test(NAME dw3000_fault COMMAND dw3000_fault_test)

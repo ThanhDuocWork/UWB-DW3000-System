@@ -42,15 +42,16 @@ static void enable_bringup_logs()
 void start()
 {
     auto &ctx = context();
+    ctx.initialized = false;
 
     enable_bringup_logs();
     hal::log::banner("uwb-positioning-system");
 
     board::init();
+    // Storage is best-effort: configuration currently comes from the board.
     hal::storage::init();
 
     ctx.config = load_config();
-    ctx.initialized = true;
 
     uwb::log_startup();
     ranging::init();
@@ -64,6 +65,8 @@ void start()
         UWB_LOGE(TAG, "DW3000 bring-up failed, stop app start");
         return;
     }
+
+    ctx.initialized = true;
 
     UWB_LOGI(TAG,
              LOG_FLAG_START,

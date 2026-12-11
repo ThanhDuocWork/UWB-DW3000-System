@@ -1,3 +1,2 @@
-$repoRoot = Split-Path -Parent $PSScriptRoot
-Copy-Item -Path (Join-Path $repoRoot 'sdkconfig.tag') -Destination (Join-Path $repoRoot 'sdkconfig') -Force
-Write-Host 'Applied sdkconfig.tag -> sdkconfig'
+. "$PSScriptRoot/role_tools.ps1"
+Set-RoleConfig -Role 'tag'

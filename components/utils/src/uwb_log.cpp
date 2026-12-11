@@ -54,9 +54,22 @@ const char *basename_from_path(const char *path)
     return base;
 }
 
-uwb_log_tag_entry_t *find_tag_entry(const char *tag)
+bool valid_tag(const char *tag)
 {
     if (tag == nullptr || tag[0] == '\0') {
+        return false;
+    }
+    for (size_t i = 1; i < UWB_LOG_TAG_NAME_SIZE; ++i) {
+        if (tag[i] == '\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
+uwb_log_tag_entry_t *find_tag_entry(const char *tag)
+{
+    if (!valid_tag(tag)) {
         return nullptr;
     }
 
@@ -76,7 +89,7 @@ uwb_log_tag_entry_t *find_or_create_tag_entry(const char *tag)
         return entry;
     }
 
-    if (tag == nullptr || tag[0] == '\0') {
+    if (!valid_tag(tag)) {
         return nullptr;
     }
 

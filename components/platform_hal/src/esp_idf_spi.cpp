@@ -71,7 +71,7 @@ bool transfer(const uint8_t *tx_data, uint8_t *rx_data, size_t size)
 
     spi_transaction_t trans = {};
     trans.length = static_cast<uint32_t>(size * 8U);
-    trans.rxlength = (rx_data != nullptr) ? static_cast<uint32_t>(size * 8U) : 0U;
+    trans.rxlength = (rx_data != nullptr) ? trans.length : 0U;
     trans.tx_buffer = tx_data;
     trans.rx_buffer = rx_data;
 

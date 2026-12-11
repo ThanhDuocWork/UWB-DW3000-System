@@ -83,7 +83,7 @@ public:
     {
         if (!load()) return false;
         if (mode() == Mode::Trial && !commit(Mode::Reverse, 0, 0)) return false;
-        while (mode() == Mode::Forward || mode() == Mode::Reverse) {
+        while (is_swap_in_progress(mode())) {
             if (!step()) return false;
         }
         if (mode() == Mode::Ready) return commit(Mode::Trial, 0, 0);
@@ -127,13 +127,17 @@ private:
         return ~value;
     }
 
-    static bool valid(const Record &r)
+    static bool is_swap_in_progress(Mode mode)
+    {
+        return mode == Mode::Forward || mode == Mode::Reverse;
+    }
+
+    static bool is_valid_record(const Record &r)
     {
         if (r[0] != magic || r[1] != SlotSectors || r[2] == 0 ||
             r[3] > static_cast<uint32_t>(Mode::Reverse) ||
             r[6] != crc(r) || r[7] != seal) return false;
-        const auto m = static_cast<Mode>(r[3]);
-        if (m == Mode::Forward || m == Mode::Reverse)
+        if (is_swap_in_progress(static_cast<Mode>(r[3])))
             return r[4] < SlotSectors && r[5] < 3;
         return r[4] == 0 && r[5] == 0;
     }
@@ -156,7 +160,7 @@ private:
                 for (uint32_t word : candidate) empty = empty && word == 0xffffffffU;
                 if (!empty) last_used[j] = entry + 1;
                 blank = blank && empty;
-                if (!valid(candidate)) continue;
+                if (!is_valid_record(candidate)) continue;
                 if (found && candidate[2] == latest[2]) ambiguous = true;
                 if (!found || candidate[2] > latest[2]) {
                     latest = candidate;
@@ -197,7 +201,7 @@ private:
         return true;
     }
 
-    bool copy(unsigned source, unsigned dest)
+    bool copy_sector(unsigned source, unsigned dest)
     {
         // Source remains intact across erase/program failure: repeating is safe.
         return flash_.read(source, 0, buffer_.data(), SectorSize) &&
@@ -208,19 +212,20 @@ private:
 
     bool step()
     {
-        const auto m = mode();
-        const unsigned i = state_[4], phase = state_[5];
+        const auto direction = mode();
+        const unsigned slot_sector = state_[4], phase = state_[5];
+        const unsigned secondary_sector = SlotSectors + slot_sector;
         if (phase == 0) {
-            if (!copy(SlotSectors + i, scratch)) return false;
-            return commit(m, i, 1);
+            if (!copy_sector(secondary_sector, scratch)) return false;
+            return commit(direction, slot_sector, 1);
         }
         if (phase == 1) {
-            if (!copy(i, SlotSectors + i)) return false;
-            return commit(m, i, 2);
+            if (!copy_sector(slot_sector, secondary_sector)) return false;
+            return commit(direction, slot_sector, 2);
         }
-        if (!copy(scratch, i)) return false;
-        if (i + 1 < SlotSectors) return commit(m, i + 1, 0);
-        return commit(m == Mode::Forward ? Mode::Ready : Mode::Idle, 0, 0);
+        if (!copy_sector(scratch, slot_sector)) return false;
+        if (slot_sector + 1 < SlotSectors) return commit(direction, slot_sector + 1, 0);
+        return commit(direction == Mode::Forward ? Mode::Ready : Mode::Idle, 0, 0);
     }
 };
 

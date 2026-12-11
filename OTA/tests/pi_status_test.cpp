@@ -32,17 +32,30 @@ int main()
     const uint8_t trial[] = {0xaa,0x55,0xb2,14,0,4,100,0,3,65,46,50,6,97,110,99,104,111,114,0x15,0xca};
     if (pi_status::status_frame(out, 4, "A.2", 3) != sizeof(trial) ||
         std::memcmp(out, trial, sizeof(trial))) return EXIT_FAILURE;
-    uint8_t target[] = {3,'A','.','1',0};
+    struct TriggerCase {
+        uint8_t payload[5];
+        bool same_version;
+    };
+    const TriggerCase triggers[] = {
+        {{3,'A','.','1',0}, true},
+        {{8,'A','.','1',0}, false}, // Truncated version.
+        {{3,'A','.','1',1}, false}, // Truncated URL.
+    };
     const uint8_t same[] = {0xaa,0x55,0xb1,1,0,2,0xd7,0x14};
     request[5] ^= 1; // Restore valid GET_STATUS.
-    for (int i = 0; i < 3; ++i) {
-        if (i == 1) target[0] = 8; // Truncated version.
-        if (i == 2) { target[0] = 3; target[4] = 1; } // Truncated URL.
-        feed(out, pi_status::encode(out, 0x31, target, sizeof(target)));
-        if (i == 0 && (reply_len != sizeof(same) || std::memcmp(reply, same, sizeof(same)))) return EXIT_FAILURE;
-        if (i && (reply_len != 9 || reply[2] != 0xff || reply[5] != 0x31 || reply[6] != 1)) return EXIT_FAILURE;
+    for (const auto &test : triggers) {
+        feed(out, pi_status::encode(out, 0x31, test.payload, sizeof(test.payload)));
+        if (test.same_version) {
+            if (reply_len != sizeof(same) || std::memcmp(reply, same, sizeof(same))) return EXIT_FAILURE;
+        } else if (reply_len != 9 || reply[2] != 0xff || reply[5] != 0x31 || reply[6] != 1) {
+            return EXIT_FAILURE;
+        }
         feed(request, sizeof(request));
         if (reply_len != sizeof(expected) || std::memcmp(reply, expected, sizeof(expected))) return EXIT_FAILURE;
     }
+    const uint8_t other_version[] = {3,'A','.','2',0};
+    const uint8_t bad_param[] = {0xaa,0x55,0xb1,1,0,3,0xf6,0x04};
+    feed(out, pi_status::encode(out, 0x31, other_version, sizeof(other_version)));
+    if (reply_len != sizeof(bad_param) || std::memcmp(reply, bad_param, sizeof(bad_param))) return EXIT_FAILURE;
     return EXIT_SUCCESS;
 }

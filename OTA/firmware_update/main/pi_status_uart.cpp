@@ -10,12 +10,24 @@
 namespace pi_status {
 namespace {
 constexpr auto port = UART_NUM_2;
+constexpr int tx_gpio = 26;
+constexpr int rx_gpio = 25;
+constexpr int baud_rate = 115200;
 std::atomic<State> snapshot{State::Error};
 void worker(void *)
 {
     Decoder parser;
     uint8_t input[64], output[64];
     const auto *app = esp_app_get_description();
+    const size_t version_len = strnlen(app->version, sizeof(app->version));
+    auto send_reply = [&](uint8_t cmd, uint8_t reason, const uint8_t *payload) {
+        const size_t frame_len = reply_frame(output, cmd, reason, payload, uint8_t(snapshot.load()),
+                                             app->version, version_len);
+        const int written = uart_write_bytes(port, output, frame_len);
+        ESP_LOGI("pi_uart", "RX cmd=0x%02X reason=%u; TX cmd=0x%02X driver=%d/%u",
+                 unsigned(cmd), unsigned(reason), unsigned(output[2]), written, unsigned(frame_len));
+        if (written != int(frame_len)) ESP_LOGW("pi_uart", "Incomplete UART2 response");
+    };
 #ifdef PI_UART_DIAG
     TickType_t last_probe = xTaskGetTickCount();
     ESP_LOGW("pi_uart", "DIAG active: unsolicited B2 every second");
@@ -37,15 +49,7 @@ void worker(void *)
 #endif
         if (count <= 0) { parser.reset(); continue; }
         ESP_LOGI("pi_uart", "UART2 RX bytes=%d", count);
-        for (int i = 0; i < count; ++i) parser.push(input[i], [&](uint8_t cmd, uint8_t reason, const uint8_t *payload) {
-            const auto n = reply_frame(output, cmd, reason, payload, uint8_t(snapshot.load()),
-                                       app->version, strnlen(app->version, sizeof(app->version)));
-            const int written = uart_write_bytes(port, output, n);
-            ESP_LOGI("pi_uart", "RX cmd=0x%02X reason=%u; TX cmd=0x%02X driver=%d/%u",
-                     unsigned(cmd), unsigned(reason), unsigned(output[2]), written, unsigned(n));
-            if (written != int(n))
-                ESP_LOGW("pi_uart", "Incomplete UART2 response");
-        });
+        for (int i = 0; i < count; ++i) parser.push(input[i], send_reply);
     }
 }
 }
@@ -54,14 +58,14 @@ void start(State initial)
 {
     publish(initial);
     uart_config_t cfg{};
-    cfg.baud_rate = 115200;
+    cfg.baud_rate = baud_rate;
     cfg.data_bits = UART_DATA_8_BITS;
     cfg.parity = UART_PARITY_DISABLE;
     cfg.stop_bits = UART_STOP_BITS_1;
     cfg.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
     cfg.source_clk = UART_SCLK_DEFAULT;
     auto err = uart_param_config(port, &cfg);
-    if (err == ESP_OK) err = uart_set_pin(port, 26, 25, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    if (err == ESP_OK) err = uart_set_pin(port, tx_gpio, rx_gpio, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
     if (err == ESP_OK) err = uart_driver_install(port, 2048, 0, 0, nullptr, 0);
     if (err != ESP_OK) { ESP_LOGE("pi_uart", "UART2 init: %s", esp_err_to_name(err)); return; }
     if (xTaskCreate(worker, "pi_status", 4096, nullptr, 5, nullptr) != pdPASS) {
@@ -69,6 +73,6 @@ void start(State initial)
         ESP_LOGE("pi_uart", "UART2 task failed");
         return;
     }
-    ESP_LOGI("pi_uart", "GET_STATUS ready: UART2 TX=26 RX=25 115200 8N1");
+    ESP_LOGI("pi_uart", "GET_STATUS ready: UART2 TX=%d RX=%d %d 8N1", tx_gpio, rx_gpio, baud_rate);
 }
 }

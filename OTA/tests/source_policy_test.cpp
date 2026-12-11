@@ -18,6 +18,11 @@ static void has(const std::string &s, const std::string &text) {
 static void ordered(const std::string &s, const std::string &before, const std::string &after) {
     has(s, before); has(s, after); check(s.find(before) < s.find(after));
 }
+static std::string source_between(const std::string &source, const char *begin, const char *end) {
+    ordered(source, begin, end);
+    const auto start = source.find(begin);
+    return source.substr(start, source.find(end) - start);
+}
 static unsigned count(const std::string &s, const std::string &text) {
     unsigned n = 0;
     for (size_t pos = 0; (pos = s.find(text, pos)) != std::string::npos; pos += text.size()) ++n;
@@ -47,23 +52,19 @@ int main(int argc, char **argv) {
     has(app, "log_slot(\"Primary\""); has(app, "log_slot(\"Secondary\"");
     check(app.find("DISABLED") == std::string::npos);
     check(app.find("read-only hook") == std::string::npos);
-    const auto swap = app.substr(app.find("int swap_command"),
-                                 app.find("int confirm_command") - app.find("int swap_command"));
-    ordered(swap, "actual_layout_valid()", "core.request_update()");
-    ordered(swap, "running_is(\"A.1\")", "core.request_update()");
-    ordered(swap, "valid_image(PRIMARY_ADDRESS, \"A.1\")", "core.request_update()");
-    ordered(swap, "valid_image(SECONDARY_ADDRESS, \"B.1\")", "core.request_update()");
-    const auto confirm = app.substr(app.find("int confirm_command"),
-                                    app.find("void log_slot") - app.find("int confirm_command"));
-    ordered(confirm, "actual_layout_valid()", "core.confirm()");
-    ordered(confirm, "running_is(\"B.1\")", "core.confirm()");
-    ordered(confirm, "valid_image(PRIMARY_ADDRESS, \"B.1\")", "core.confirm()");
+    const auto primary = source_between(app, "bool verify_running_primary", "bool verify_update_pair");
+    ordered(primary, "actual_layout_valid()", "running_is(version)");
+    ordered(primary, "running_is(version)", "valid_image(PRIMARY_ADDRESS, version)");
+    const auto pair = source_between(app, "bool verify_update_pair", "bool journal_address");
+    ordered(pair, "verify_running_primary(\"A.1\")", "valid_image(SECONDARY_ADDRESS, \"B.1\")");
+    const auto swap = source_between(app, "int swap_command", "int confirm_command");
+    ordered(swap, "verify_update_pair()", "core.request_update()");
+    const auto confirm = source_between(app, "int confirm_command", "void log_slot");
+    ordered(confirm, "verify_running_primary(\"B.1\")", "core.confirm()");
     ordered(confirm, "const auto mode = core.mode()", "if (!loaded || mode != boot_swap::BootCore::Mode::Trial)");
     ordered(confirm, "if (!loaded || mode != boot_swap::BootCore::Mode::Trial)", "core.confirm()");
-    const auto provision = app.substr(app.find("int provision_command"));
-    ordered(provision, "actual_layout_valid()", "core.provision()");
-    ordered(provision, "valid_image(PRIMARY_ADDRESS, \"A.1\")", "core.provision()");
-    ordered(provision, "valid_image(SECONDARY_ADDRESS, \"B.1\")", "core.provision()");
+    const auto provision = source_between(app, "int provision_command", "}  // namespace");
+    ordered(provision, "verify_update_pair()", "core.provision()");
     const auto ops = read(root + "/boot_swap/esp32_boot_flash.cpp");
     has(ops, "#include \"hal/wdt_hal.h\"");
     has(ops, "wdt_hal_context_t rtc_wdt_ctx = RWDT_HAL_CONTEXT_DEFAULT();");

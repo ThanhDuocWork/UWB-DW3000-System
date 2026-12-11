@@ -15,6 +15,8 @@ typedef enum {
 extern "C" {
 #endif
 
+// Flag APIs accept nonempty tags of at most 23 bytes (excluding the terminator).
+// Invalid tags are rejected without allocating a slot; get returns zero.
 bool uwb_log_set_tag_flags(const char *tag, uint32_t flags);
 uint32_t uwb_log_get_tag_flags(const char *tag);
 bool uwb_log_enable_tag_flags(const char *tag, uint32_t flags);

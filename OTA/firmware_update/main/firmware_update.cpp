@@ -1,3 +1,5 @@
+// Host command tests inject only platform I/O; command bodies stay identical.
+#ifndef OTA_COMMAND_HOST_TEST
 #include <cstring>
 #include <inttypes.h>
 #include <memory>
@@ -21,8 +23,10 @@
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_system.h"
+#endif
 
 namespace {
+#ifndef OTA_COMMAND_HOST_TEST
 constexpr char TAG[] = "firmware_update";
 constexpr uint32_t PRIMARY_ADDRESS = boot_swap::kLayout[2].offset;
 constexpr uint32_t SECONDARY_ADDRESS = boot_swap::kLayout[4].offset;
@@ -48,8 +52,7 @@ bool checked_layout(boot_swap::Partition *parts, char (*labels)[17])
         return false;
     int count = 0;
     if (esp_partition_table_verify(table, true, &count) != ESP_OK ||
-        count != static_cast<int>(sizeof(boot_swap::kLayout) /
-                                  sizeof(boot_swap::kLayout[0]))) return false;
+        count != static_cast<int>(boot_swap::kPartitionCount)) return false;
     for (int i = 0; i < count; ++i) {
         std::memcpy(labels[i], table[i].label, 16);
         parts[i] = {labels[i], table[i].type, table[i].subtype,
@@ -88,8 +91,8 @@ bool valid_image(uint32_t address, const char *version, size_t file_size = 0)
 
 bool actual_layout_valid()
 {
-    boot_swap::Partition parts[sizeof(boot_swap::kLayout) / sizeof(boot_swap::kLayout[0])]{};
-    char labels[sizeof(parts) / sizeof(parts[0])][17]{};
+    boot_swap::Partition parts[boot_swap::kPartitionCount]{};
+    char labels[boot_swap::kPartitionCount][17]{};
     return checked_layout(parts, labels);
 }
 
@@ -101,6 +104,19 @@ bool running_is(const char *version)
            std::strncmp(desc->version, version, sizeof(desc->version)) == 0;
 }
 
+#endif
+
+bool verify_running_primary(const char *version)
+{
+    return actual_layout_valid() && running_is(version) && valid_image(PRIMARY_ADDRESS, version);
+}
+
+bool verify_update_pair()
+{
+    return verify_running_primary("A.1") && valid_image(SECONDARY_ADDRESS, "B.1");
+}
+
+#ifndef OTA_COMMAND_HOST_TEST
 bool journal_address(uint32_t address, unsigned size)
 {
     constexpr uint32_t begin = boot_swap::kLayout[6].offset;
@@ -136,11 +152,13 @@ boot_swap::BootCore &app_core()
 {
     // Commands are serialized by the console; all mutations recheck real layout.
     static boot_swap::BootFlashAdapter flash(
-        boot_swap::kLayout, sizeof(boot_swap::kLayout) / sizeof(boot_swap::kLayout[0]),
+        boot_swap::kLayout, boot_swap::kPartitionCount,
         boot_swap::kFlashSize, false, {app_read, app_write, app_erase});
     static boot_swap::BootCore core(flash);
     return core;
 }
+
+#endif
 
 int swap_command(int, char **)
 {
@@ -149,8 +167,7 @@ int swap_command(int, char **)
         return 1;
     }
     auto &core = app_core();
-    if (!actual_layout_valid() || !running_is("A.1") ||
-        !valid_image(PRIMARY_ADDRESS, "A.1") || !valid_image(SECONDARY_ADDRESS, "B.1") ||
+    if (!verify_update_pair() ||
         !core.load() ||
         core.mode() != boot_swap::BootCore::Mode::Idle ||
         !core.request_update()) {
@@ -172,7 +189,7 @@ int confirm_command(int, char **)
         return 1;
     }
     auto &core = app_core();
-    if (!actual_layout_valid() || !running_is("B.1") || !valid_image(PRIMARY_ADDRESS, "B.1")) {
+    if (!verify_running_primary("B.1")) {
         ESP_LOGE(TAG, "Confirm FAIL: layout, running descriptor, or image preflight failed");
         return 1;
     }
@@ -199,6 +216,7 @@ int confirm_command(int, char **)
     return 0;
 }
 
+#ifndef OTA_COMMAND_HOST_TEST
 void log_slot(const char *label, uint32_t address)
 {
     esp_app_desc_t desc{};
@@ -211,6 +229,8 @@ void log_slot(const char *label, uint32_t address)
              label, desc.project_name, desc.version);
 }
 
+#endif
+
 int provision_command(int argc, char **argv)
 {
     if (argc != 2 || std::strcmp(argv[1], "ERASE") != 0) {
@@ -221,8 +241,7 @@ int provision_command(int argc, char **argv)
         ESP_LOGE(TAG, "Provision only from image A");
         return 1;
     }
-    if (!actual_layout_valid() || !running_is("A.1") ||
-        !valid_image(PRIMARY_ADDRESS, "A.1") || !valid_image(SECONDARY_ADDRESS, "B.1")) {
+    if (!verify_update_pair()) {
         ESP_LOGE(TAG, "Provision refused: layout or image A/B preflight FAIL");
         return 1;
     }
@@ -241,12 +260,13 @@ int provision_command(int argc, char **argv)
 }  // namespace
 
 #ifdef ENABLE_OTA_PROBE
+#ifndef OTA_COMMAND_HOST_TEST
 #include "ota_fetch.h"
+#endif
 bool ota_staging_allowed()
 {
     auto &core = app_core();
-    return actual_layout_valid() && running_is("A.1") &&
-           valid_image(PRIMARY_ADDRESS, "A.1") && core.load() &&
+    return verify_running_primary("A.1") && core.load() &&
            core.mode() == boot_swap::BootCore::Mode::Idle;
 }
 
@@ -258,6 +278,7 @@ bool ota_verify_candidate(size_t file_size)
 void register_ota_probe();
 #endif
 
+#ifndef OTA_COMMAND_HOST_TEST
 extern "C" void app_main()
 {
     const esp_app_desc_t *running = esp_app_get_description();
@@ -308,3 +329,4 @@ extern "C" void app_main()
     ESP_ERROR_CHECK(esp_console_new_repl_uart(&uart_config, &repl_config, &repl));
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
 }
+#endif

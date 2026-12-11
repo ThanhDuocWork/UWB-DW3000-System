@@ -34,7 +34,13 @@ uwb::Frame control_frame(uwb::FrameType type, uint16_t local, const Session &ses
     return frame;
 }
 
-dw3000::TxOptions wait_for_reply()
+uint32_t delayed_reply_time_high32(uint64_t rx_timestamp_dtu)
+{
+    return static_cast<uint32_t>(
+        ((rx_timestamp_dtu + REPLY_DELAY_UUS * UUS_TO_DTU) & TIME_MASK) >> 8U);
+}
+
+dw3000::TxOptions make_reply_expected_tx_options()
 {
     dw3000::TxOptions options{};
     options.response_expected = true;
@@ -102,7 +108,7 @@ bool run_initiator(Session &session, uint16_t local, uint16_t peer)
     }
     session.phase = Phase::WaitResponse;
     const uwb::Frame poll = control_frame(uwb::FrameType::Poll, local, session);
-    if (!uwb::send(poll, wait_for_reply(), &session.time.t1)) {
+    if (!uwb::send(poll, make_reply_expected_tx_options(), &session.time.t1)) {
         return abort_exchange(session, "POLL TX");
     }
     uwb::Frame response{};
@@ -116,8 +122,7 @@ bool run_initiator(Session &session, uint16_t local, uint16_t peer)
     session.phase = Phase::SendFinal;
     dw3000::TxOptions final_tx{};
     final_tx.delayed = true;
-    final_tx.delayed_time_high32 = static_cast<uint32_t>(
-        ((session.time.t4 + REPLY_DELAY_UUS * UUS_TO_DTU) & TIME_MASK) >> 8U);
+    final_tx.delayed_time_high32 = delayed_reply_time_high32(session.time.t4);
     if (!dw3000::predict_delayed_tx_timestamp(final_tx.delayed_time_high32, &session.time.t5)) {
         return abort_exchange(session, "FINAL timestamp prediction");
     }
@@ -156,10 +161,9 @@ Measurement run_responder(Session &session, uint16_t local)
     session.sequence = poll.payload[1];
     session.phase = Phase::WaitFinal;
 
-    auto response_tx = wait_for_reply();
+    auto response_tx = make_reply_expected_tx_options();
     response_tx.delayed = true;
-    response_tx.delayed_time_high32 = static_cast<uint32_t>(
-        ((session.time.t2 + REPLY_DELAY_UUS * UUS_TO_DTU) & TIME_MASK) >> 8U);
+    response_tx.delayed_time_high32 = delayed_reply_time_high32(session.time.t2);
     const uwb::Frame response = control_frame(uwb::FrameType::Response, local, session);
     if (!uwb::send(response, response_tx, &session.time.t3)) {
         (void)abort_exchange(session, "RESPONSE delayed TX");

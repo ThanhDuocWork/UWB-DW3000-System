@@ -17,6 +17,8 @@ static DeviceInfo s_info{};
 namespace {
 
 constexpr size_t kMaxHeaderSize = 2U;
+// ESP-IDF SPI bus max_transfer_sz includes the register header.
+constexpr size_t kMaxTransferSize = 1024U;
 constexpr uint16_t kSpiWriteBit = 0x8000U;
 constexpr uint16_t kSpiReadBit = 0x0000U;
 constexpr uint8_t kSpiFastAccessCommand = 0x01U;
@@ -489,9 +491,12 @@ bool configure_rf_tuning(const Config &config)
 
 bool lock_pll()
 {
-    (void)write_reg_u8(registers::SYS_STATUS,
+    if (!write_reg_u8(registers::SYS_STATUS,
                        registers::NO_SUB_ADDRESS,
-                       static_cast<uint8_t>(registers::SYS_STATUS_CPLOCK_BIT_MASK));
+                       static_cast<uint8_t>(registers::SYS_STATUS_CPLOCK_BIT_MASK))) {
+        UWB_LOGE(TAG, "DW3000 failed to clear PLL lock status");
+        return false;
+    }
 
     if (!write_reg_u16(registers::CLK_CTRL, registers::NO_SUB_ADDRESS, registers::CLK_CTRL_AUTO)) {
         UWB_LOGE(TAG, "DW3000 failed to set CLK_CTRL auto");
@@ -546,6 +551,48 @@ bool run_rx_calibration()
         return false;
     }
 
+    // A failed transfer may still have reached the device. Arm cleanup before
+    // each mutating write, and never short-circuit the remaining cleanup writes.
+    struct CalibrationCleanup {
+        uint16_t ldo_ctrl;
+        bool active = true;
+        bool normal_mode = false;
+        bool clear_status = false;
+        bool result_gate = false;
+        uint8_t comp_dly_low = 0U;
+
+        bool finish()
+        {
+            if (!active) {
+                return true;
+            }
+            active = false;
+            bool ok = true;
+            if (normal_mode) {
+                const bool restored = write_reg_u8(registers::RX_CAL_CFG, registers::NO_SUB_ADDRESS, 0U);
+                ok = restored && ok;
+            }
+            if (clear_status) {
+                const bool cleared = write_reg_u8(registers::RX_CAL_STS, registers::NO_SUB_ADDRESS,
+                                                 registers::RX_CAL_STS_DONE_BIT_MASK);
+                ok = cleared && ok;
+            }
+            if (result_gate) {
+                const bool closed = write_reg_u8(registers::RX_CAL_CFG, registers::RX_CAL_CFG_COMP_DLY_OFFSET,
+                                                comp_dly_low & static_cast<uint8_t>(~registers::RX_CAL_CFG_READ_EN_BIT_MASK));
+                ok = closed && ok;
+            }
+            const bool restored = write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl);
+            ok = restored && ok;
+            if (!ok) {
+                UWB_LOGE(TAG, "DW3000 RX calibration cleanup failed");
+            }
+            return ok;
+        }
+
+        ~CalibrationCleanup() { (void)finish(); }
+    } cleanup{ldo_ctrl};
+
     const uint16_t ldo_ctrl_cal = ldo_ctrl | registers::LDO_CTRL_RX_CAL_MASK;
     if (!write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl_cal)) {
         UWB_LOGE(TAG,
@@ -558,31 +605,32 @@ bool run_rx_calibration()
                        registers::RX_CAL_CFG_COMP_DLY_OFFSET,
                        registers::RX_CAL_CFG_COMP_DLY_VALUE)) {
         UWB_LOGE(TAG, "DW3000 RX cal failed to set COMP_DLY");
-        (void)write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl);
         return false;
     }
 
     uint8_t cal_cfg = 0U;
     if (!read_reg_u8(registers::RX_CAL_CFG, registers::NO_SUB_ADDRESS, &cal_cfg)) {
         UWB_LOGE(TAG, "DW3000 RX cal failed to read RX_CAL_CFG");
-        (void)write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl);
         return false;
     }
 
     cal_cfg &= static_cast<uint8_t>(~registers::RX_CAL_CFG_MODE_BIT_MASK);
     cal_cfg |= registers::RX_CAL_CFG_MODE_CAL;
+    cleanup.normal_mode = true;
+    cleanup.clear_status = true;
     if (!write_reg_u8(registers::RX_CAL_CFG, registers::NO_SUB_ADDRESS, cal_cfg)) {
         UWB_LOGE(TAG, "DW3000 RX cal failed to set calibration mode");
-        (void)write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl);
         return false;
     }
 
-    (void)write_reg_u8(registers::RX_CAL_STS, registers::NO_SUB_ADDRESS, registers::RX_CAL_STS_DONE_BIT_MASK);
+    if (!write_reg_u8(registers::RX_CAL_STS, registers::NO_SUB_ADDRESS, registers::RX_CAL_STS_DONE_BIT_MASK)) {
+        UWB_LOGE(TAG, "DW3000 RX cal failed to clear stale status");
+        return false;
+    }
 
     cal_cfg |= registers::RX_CAL_CFG_CAL_EN_BIT_MASK;
     if (!write_reg_u8(registers::RX_CAL_CFG, registers::NO_SUB_ADDRESS, cal_cfg)) {
         UWB_LOGE(TAG, "DW3000 RX cal failed to start calibration");
-        (void)write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl);
         return false;
     }
 
@@ -591,35 +639,37 @@ bool run_rx_calibration()
     uint8_t cal_sts = 0U;
     if (!read_reg_u8(registers::RX_CAL_STS, registers::NO_SUB_ADDRESS, &cal_sts)) {
         UWB_LOGE(TAG, "DW3000 RX cal failed to read RX_CAL_STS");
-        (void)write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl);
         return false;
     }
 
     if ((cal_sts & registers::RX_CAL_STS_DONE_BIT_MASK) == 0U) {
         UWB_LOGE(TAG, "DW3000 RX cal timeout RX_CAL_STS=0x%02x", static_cast<unsigned>(cal_sts));
-        (void)write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl);
         return false;
     }
 
     if (!write_reg_u8(registers::RX_CAL_CFG, registers::NO_SUB_ADDRESS, 0U)) {
         UWB_LOGE(TAG, "DW3000 RX cal failed to return normal mode");
-        (void)write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl);
         return false;
     }
+    cleanup.normal_mode = false;
 
-    (void)write_reg_u8(registers::RX_CAL_STS, registers::NO_SUB_ADDRESS, registers::RX_CAL_STS_DONE_BIT_MASK);
+    if (!write_reg_u8(registers::RX_CAL_STS, registers::NO_SUB_ADDRESS, registers::RX_CAL_STS_DONE_BIT_MASK)) {
+        UWB_LOGE(TAG, "DW3000 RX cal failed to clear completion status");
+        return false;
+    }
+    cleanup.clear_status = false;
 
     uint8_t comp_dly_low = 0U;
     if (!read_reg_u8(registers::RX_CAL_CFG, registers::RX_CAL_CFG_COMP_DLY_OFFSET, &comp_dly_low)) {
         UWB_LOGE(TAG, "DW3000 RX cal failed to read result gate");
-        (void)write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl);
         return false;
     }
 
     comp_dly_low |= registers::RX_CAL_CFG_READ_EN_BIT_MASK;
+    cleanup.comp_dly_low = comp_dly_low;
+    cleanup.result_gate = true;
     if (!write_reg_u8(registers::RX_CAL_CFG, registers::RX_CAL_CFG_COMP_DLY_OFFSET, comp_dly_low)) {
         UWB_LOGE(TAG, "DW3000 RX cal failed to enable result read");
-        (void)write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl);
         return false;
     }
 
@@ -629,12 +679,13 @@ bool run_rx_calibration()
         read_reg_u32(registers::RX_CAL_RESI, registers::NO_SUB_ADDRESS, &resi) &&
         read_reg_u32(registers::RX_CAL_RESQ, registers::NO_SUB_ADDRESS, &resq);
 
-    comp_dly_low &= static_cast<uint8_t>(~registers::RX_CAL_CFG_READ_EN_BIT_MASK);
-    (void)write_reg_u8(registers::RX_CAL_CFG, registers::RX_CAL_CFG_COMP_DLY_OFFSET, comp_dly_low);
-    (void)write_reg_u16(registers::LDO_CTRL, registers::NO_SUB_ADDRESS, ldo_ctrl);
+    const bool cleanup_ok = cleanup.finish();
 
     if (!read_results) {
         UWB_LOGE(TAG, "DW3000 RX cal failed to read calibration results");
+        return false;
+    }
+    if (!cleanup_ok) {
         return false;
     }
 
@@ -674,6 +725,9 @@ bool read_reg(uint32_t reg, uint16_t offset, uint8_t *data, size_t size)
         return false;
     }
 
+    if (size > kMaxTransferSize - header_len) {
+        return false;
+    }
     std::vector<uint8_t> tx(header_len + size, 0xFFU);
     std::copy_n(header.data(), header_len, tx.data());
     std::vector<uint8_t> rx(tx.size(), 0U);
@@ -712,6 +766,9 @@ bool write_reg(uint32_t reg, uint16_t offset, const uint8_t *data, size_t size)
         return false;
     }
 
+    if (size > kMaxTransferSize - header_len) {
+        return false;
+    }
     std::vector<uint8_t> tx(header_len + size, 0U);
     std::copy_n(header.data(), header_len, tx.data());
     if (size > 0U) {
@@ -883,13 +940,13 @@ bool predict_delayed_tx_timestamp(uint32_t time_high32, uint64_t *timestamp)
     if (timestamp == nullptr) {
         return false;
     }
-    uint8_t antenna_delay[2] = {};
-    if (!read_reg(registers::TX_ANTD, 0U, antenna_delay, sizeof(antenna_delay))) {
+    uint16_t antenna_delay = 0U;
+    if (!read_reg_u16(registers::TX_ANTD, 0U, &antenna_delay)) {
         return false;
     }
     *timestamp =
         ((static_cast<uint64_t>(time_high32 & registers::DX_TIME_BIT_MASK) << 8U) +
-         antenna_delay[0] + (static_cast<uint64_t>(antenna_delay[1]) << 8U)) &
+         antenna_delay) &
         registers::DW_TIME_40_BIT_MASK;
     return true;
 }
@@ -1075,17 +1132,15 @@ bool init(const Config &config)
         return false;
     }
 
-    const uint8_t tx_delay[] = {static_cast<uint8_t>(config.tx_antenna_delay),
-                               static_cast<uint8_t>(config.tx_antenna_delay >> 8U)};
-    const uint8_t rx_delay[] = {static_cast<uint8_t>(config.rx_antenna_delay),
-                               static_cast<uint8_t>(config.rx_antenna_delay >> 8U)};
-    uint8_t tx_check[2] = {}, rx_check[2] = {};
-    if (!write_reg(registers::TX_ANTD, 0U, tx_delay, sizeof(tx_delay)) ||
-        !write_reg(registers::CIA_CONF, 0U, rx_delay, sizeof(rx_delay)) ||
-        !read_reg(registers::TX_ANTD, 0U, tx_check, sizeof(tx_check)) ||
-        !read_reg(registers::CIA_CONF, 0U, rx_check, sizeof(rx_check)) ||
-        !std::equal(tx_delay, tx_delay + 2, tx_check) ||
-        !std::equal(rx_delay, rx_delay + 2, rx_check)) {
+    const uint16_t tx_delay = config.tx_antenna_delay;
+    const uint16_t rx_delay = config.rx_antenna_delay;
+    uint16_t tx_delay_readback = 0U;
+    uint16_t rx_delay_readback = 0U;
+    if (!write_reg_u16(registers::TX_ANTD, 0U, tx_delay) ||
+        !write_reg_u16(registers::CIA_CONF, 0U, rx_delay) ||
+        !read_reg_u16(registers::TX_ANTD, 0U, &tx_delay_readback) ||
+        !read_reg_u16(registers::CIA_CONF, 0U, &rx_delay_readback) ||
+        tx_delay_readback != tx_delay || rx_delay_readback != rx_delay) {
         s_info.state = State::Error;
         UWB_LOGE(TAG, "Antenna delay write/readback failed");
         return false;

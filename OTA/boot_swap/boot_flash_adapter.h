@@ -31,6 +31,7 @@ constexpr Partition kLayout[] = {
     {"journal_a", 1, 0x42, 0x361000, 0x001000, 0},
     {"journal_b", 1, 0x43, 0x362000, 0x001000, 0},
 };
+constexpr unsigned kPartitionCount = sizeof(kLayout) / sizeof(kLayout[0]);
 static_assert(kLayout[2].size == kSlotSectors * kSectorSize);
 static_assert(kLayout[4].size == kLayout[2].size);
 static_assert(kLayout[7].offset + kLayout[7].size <= kFlashSize);
@@ -39,7 +40,7 @@ inline bool layout_valid(const Partition *parts, unsigned count,
                          uint32_t flash_size, bool encrypted)
 {
     if (!parts || encrypted || flash_size != kFlashSize ||
-        count != sizeof(kLayout) / sizeof(kLayout[0])) return false;
+        count != kPartitionCount) return false;
     for (unsigned i = 0; i < count; ++i) {
         const auto &expected = kLayout[i];
         unsigned matches = 0;

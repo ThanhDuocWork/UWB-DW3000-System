@@ -14,7 +14,9 @@ constexpr char tag[] = "ota_fetch";
 constexpr auto slot = boot_swap::kLayout[4];
 constexpr size_t sector = boot_swap::kSectorSize;
 
-int nibble(char c)
+constexpr size_t sha256_digest_bytes = 32;
+
+int decode_hex_digit(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'A' && c <= 'F') return c - 'A' + 10;
@@ -23,7 +25,7 @@ int nibble(char c)
 }
 
 bool stage(esp_http_client_handle_t client, const esp_partition_t *part,
-           size_t length, const unsigned char expected[32])
+           size_t length, const unsigned char expected[sha256_digest_bytes])
 {
     uint8_t buf[1024];
     size_t offset = 0;
@@ -53,7 +55,7 @@ bool stage(esp_http_client_handle_t client, const esp_partition_t *part,
 
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
-    unsigned char digest[32];
+    unsigned char digest[sha256_digest_bytes];
     bool ok = mbedtls_sha256_starts(&sha, 0) == 0;
     for (offset = 0; ok && offset < length;) {
         const size_t n = std::min(sizeof(buf), length - offset);
@@ -80,13 +82,15 @@ bool stage(esp_http_client_handle_t client, const esp_partition_t *part,
 
 int fetch(int argc, char **argv)
 {
-    if (argc != 3 || std::strncmp(argv[1], "http://", 7) || std::strlen(argv[2]) != 64) {
+    if (argc != 3 || std::strncmp(argv[1], "http://", 7) ||
+        std::strlen(argv[2]) != 2 * sha256_digest_bytes) {
         ESP_LOGE(tag, "Usage: ota_fetch http://host/file.bin SHA256");
         return 1;
     }
-    unsigned char expected[32];
+    unsigned char expected[sha256_digest_bytes];
     for (unsigned i = 0; i < sizeof(expected); ++i) {
-        const int hi = nibble(argv[2][2*i]), lo = nibble(argv[2][2*i+1]);
+        const int hi = decode_hex_digit(argv[2][2 * i]);
+        const int lo = decode_hex_digit(argv[2][2 * i + 1]);
         if (hi < 0 || lo < 0) { ESP_LOGE(tag, "Invalid SHA-256"); return 1; }
         expected[i] = static_cast<unsigned char>(hi * 16 + lo);
     }

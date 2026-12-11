@@ -10,16 +10,20 @@ namespace base::gpio {
 static const char *TAG = "base_gpio";
 static bool s_initialized = false;
 
-bool config_output(int pin, bool initial_high)
+static esp_err_t configure_pin(int pin, gpio_mode_t mode)
 {
     gpio_config_t cfg = {};
     cfg.pin_bit_mask = 1ULL << pin;
-    cfg.mode = GPIO_MODE_OUTPUT;
+    cfg.mode = mode;
     cfg.pull_up_en = GPIO_PULLUP_DISABLE;
     cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
     cfg.intr_type = GPIO_INTR_DISABLE;
+    return gpio_config(&cfg);
+}
 
-    const esp_err_t ret = gpio_config(&cfg);
+bool config_output(int pin, bool initial_high)
+{
+    const esp_err_t ret = configure_pin(pin, GPIO_MODE_OUTPUT);
     if (ret != ESP_OK) {
         UWB_LOGE(TAG, "GPIO config output failed pin=%d err=%s", pin, esp_err_to_name(ret));
         return false;
@@ -37,14 +41,7 @@ bool config_output(int pin, bool initial_high)
 
 bool config_input(int pin)
 {
-    gpio_config_t cfg = {};
-    cfg.pin_bit_mask = 1ULL << pin;
-    cfg.mode = GPIO_MODE_INPUT;
-    cfg.pull_up_en = GPIO_PULLUP_DISABLE;
-    cfg.pull_down_en = GPIO_PULLDOWN_DISABLE;
-    cfg.intr_type = GPIO_INTR_DISABLE;
-
-    const esp_err_t ret = gpio_config(&cfg);
+    const esp_err_t ret = configure_pin(pin, GPIO_MODE_INPUT);
     if (ret != ESP_OK) {
         UWB_LOGE(TAG, "GPIO config input failed pin=%d err=%s", pin, esp_err_to_name(ret));
         return false;

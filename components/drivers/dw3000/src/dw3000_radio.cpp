@@ -11,7 +11,7 @@ static const char *TAG = "dw3000";
 namespace {
 
 constexpr uint32_t kTxTimeoutUs = 200000U;
-constexpr uint32_t kRxPollIntervalMs = 1U;
+constexpr uint32_t kStatusPollIntervalMs = 1U;
 bool s_rx_after_tx_pending = false;
 
 bool wait_for_status(uint32_t expected_mask, uint32_t error_mask, uint32_t timeout_us, uint32_t *status_out)
@@ -38,7 +38,7 @@ bool wait_for_status(uint32_t expected_mask, uint32_t error_mask, uint32_t timeo
             return true;
         }
 
-        dw3000_hal::delay_ms(kRxPollIntervalMs);
+        dw3000_hal::delay_ms(kStatusPollIntervalMs);
     }
 
     if (status_out != nullptr) {

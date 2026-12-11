@@ -25,8 +25,7 @@ bool read_flash(uint32_t address, void *data, unsigned size)
     return bootloader_flash_read(address, data, size, false) == ESP_OK;
 }
 
-bool verify_image(const boot_swap::Partition &part, const char *expected_version,
-                  const char *expected_project, char *project_out)
+bool verify_image(const boot_swap::Partition &part, const char *expected_version)
 {
     const esp_partition_pos_t position{part.offset, part.size};
     esp_image_metadata_t metadata{};
@@ -40,11 +39,7 @@ bool verify_image(const boot_swap::Partition &part, const char *expected_version
     alignas(4) esp_app_desc_t desc{};
     if (!read_flash(part.offset + kAppDescOffset, &desc, sizeof(desc)) ||
         desc.magic_word != ESP_APP_DESC_MAGIC_WORD ||
-        (expected_project &&
-         std::strncmp(desc.project_name, expected_project,
-                      sizeof(desc.project_name)) != 0) ||
-        (!expected_project &&
-         std::strncmp(desc.project_name, "uwb_swap_anchor",
+        (std::strncmp(desc.project_name, "uwb_swap_anchor",
                       sizeof(desc.project_name)) != 0 &&
          std::strncmp(desc.project_name, "uwb_swap_tag",
                       sizeof(desc.project_name)) != 0) ||
@@ -57,8 +52,6 @@ bool verify_image(const boot_swap::Partition &part, const char *expected_version
     }
     ESP_LOGI(TAG, "%s image PASS version=%s len=%lu", part.label,
              desc.version, static_cast<unsigned long>(metadata.image_len));
-    if (project_out) std::memcpy(project_out, desc.project_name,
-                                  sizeof(desc.project_name));
     return true;
 }
 
@@ -72,15 +65,13 @@ bool inspect()
     const auto *table = reinterpret_cast<const esp_partition_info_t *>(raw);
     int count = 0;
     if (esp_partition_table_verify(table, true, &count) != ESP_OK ||
-        count != static_cast<int>(sizeof(boot_swap::kLayout) /
-                                  sizeof(boot_swap::kLayout[0]))) {
+        count != static_cast<int>(boot_swap::kPartitionCount)) {
         ESP_LOGE(TAG, "partition table verification/count FAIL");
         return false;
     }
     bool layout_ok = g_rom_flashchip.chip_size == boot_swap::kFlashSize &&
                      !esp_flash_encryption_enabled();
-    for (unsigned i = 0; i < sizeof(boot_swap::kLayout) /
-                                sizeof(boot_swap::kLayout[0]); ++i) {
+    for (unsigned i = 0; i < boot_swap::kPartitionCount; ++i) {
         const auto &expected = boot_swap::kLayout[i];
         const auto &actual = table[i];
         layout_ok = layout_ok &&
@@ -98,7 +89,7 @@ bool inspect()
     }
     ESP_LOGI(TAG, "partition table and 4 MB layout PASS");
     auto *flash = new (flash_storage) boot_swap::BootFlashAdapter(
-        boot_swap::kLayout, sizeof(boot_swap::kLayout) / sizeof(boot_swap::kLayout[0]),
+        boot_swap::kLayout, boot_swap::kPartitionCount,
         boot_swap::kFlashSize, false, boot_swap::esp32_boot_flash_ops());
     auto *core = new (core_storage) boot_swap::BootCore(*flash);
     if (!flash->ready()) return false;
@@ -115,7 +106,7 @@ bool inspect()
     const bool ok = boot_swap::boot_flow(*core, [](boot_swap::PrimaryVersion version) {
         const char *expected = version == boot_swap::PrimaryVersion::A ? "A.1" :
                                version == boot_swap::PrimaryVersion::B ? "B.1" : nullptr;
-        return verify_image(boot_swap::kLayout[2], expected, nullptr, nullptr);
+        return verify_image(boot_swap::kLayout[2], expected);
     });
     if (ok) {
         const char *outcome = status == Status::Blank ? "commissioning A.1; provision required" :

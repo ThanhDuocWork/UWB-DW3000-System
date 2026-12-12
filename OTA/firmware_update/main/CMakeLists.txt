@@ -1,33 +1,13 @@
-set(update_sources firmware_update.cpp)
-if(SWAP_BOARD_ROLE STREQUAL "anchor")
-    list(APPEND update_sources pi_status_uart.cpp)
-endif()
-if(SWAP_BOARD_ROLE STREQUAL "anchor" AND SWAP_VARIANT STREQUAL "B")
-    list(APPEND update_sources anchor_radio.cpp)
-endif()
+set(app_components firmware_update console)
 if(SWAP_BOARD_ROLE STREQUAL "anchor" AND SWAP_VARIANT STREQUAL "A")
-    list(APPEND update_sources ota_probe.cpp ota_fetch.cpp)
+    list(APPEND app_components ota_transport)
 endif()
-idf_component_register(SRCS ${update_sources}
-    INCLUDE_DIRS "../../boot_swap"
-    PRIV_REQUIRES esp_app_format bootloader_support esp_partition spi_flash log console
-                  esp_wifi esp_netif esp_event esp_http_client freertos nvs_flash mbedtls esp_driver_uart)
-if(SWAP_BOARD_ROLE STREQUAL "anchor")
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE ENABLE_PI_STATUS=1)
-endif()
+
+idf_component_register(SRCS "app_main.cpp" REQUIRES ${app_components})
+
 if(SWAP_BOARD_ROLE STREQUAL "anchor" AND SWAP_VARIANT STREQUAL "A")
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE ENABLE_OTA_PROBE=1)
-    option(PI_UART_DIAG "Send periodic UART2 test frames and log received bytes" OFF)
-    if(PI_UART_DIAG)
-        target_compile_definitions(${COMPONENT_LIB} PRIVATE PI_UART_DIAG=1)
-    endif()
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE ENABLE_OTA_TRANSPORT=1)
 endif()
-configure_file("firmware_update_config.h.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/firmware_update_config.h" @ONLY)
-target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)
-if(SWAP_BOARD_ROLE STREQUAL "anchor" AND SWAP_VARIANT STREQUAL "B")
-    target_link_libraries(${COMPONENT_LIB} PRIVATE idf::board idf::ranging idf::uwb idf::dw3000)
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE ENABLE_ANCHOR_RADIO=1)
-endif()
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror)

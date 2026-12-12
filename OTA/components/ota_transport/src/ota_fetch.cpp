@@ -1,7 +1,9 @@
-#include "ota_fetch.h"
+#include "ota_transport.h"
+#include "ota_transport_internal.h"
 #include <algorithm>
 #include <cstring>
 #include "boot_flash_adapter.h"
+#include "ota_policy.h"
 #include "esp_app_format.h"
 #include "esp_console.h"
 #include "esp_http_client.h"
@@ -9,6 +11,7 @@
 #include "esp_partition.h"
 #include "mbedtls/sha256.h"
 
+namespace ota_transport {
 namespace {
 constexpr char tag[] = "ota_fetch";
 constexpr auto slot = boot_swap::kLayout[4];
@@ -101,7 +104,7 @@ int fetch(int argc, char **argv)
         ESP_LOGE(tag, "Refused: need valid layout, anchor A.1 and healthy Idle journal");
         return 1;
     }
-    if (!ota_station_ready()) return 1;
+    if (!station_ready()) return 1;
     esp_http_client_config_t cfg{};
     cfg.url = argv[1];
     cfg.method = HTTP_METHOD_GET;
@@ -124,7 +127,7 @@ int fetch(int argc, char **argv)
 }
 }
 
-void register_ota_fetch()
+void register_fetch()
 {
     esp_console_cmd_t cmd{};
     cmd.command = "ota_fetch";
@@ -132,3 +135,4 @@ void register_ota_fetch()
     cmd.func = fetch;
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
 }
+}  // namespace ota_transport

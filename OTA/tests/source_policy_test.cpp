@@ -44,11 +44,10 @@ int main(int argc, char **argv) {
     has(hook, "commissioning A.1; provision required");
     has(hook, "boot policy PASS: %s");
     check(hook.find("verify_image(boot_swap::kLayout[4]") == std::string::npos);
-    const auto app = read(root + "/firmware_update/main/firmware_update.cpp");
+    const auto app = read(root + "/components/firmware_update/src/firmware_update.cpp");
     check(count(app, "static boot_swap::BootCore core(flash)") == 1);
     check(count(app, "static boot_swap::BootFlashAdapter flash(") == 1);
     has(app, "esp_image_verify(ESP_IMAGE_VERIFY_SILENT");
-    has(app, "repl_config.task_stack_size = 16384;");
     has(app, "log_slot(\"Primary\""); has(app, "log_slot(\"Secondary\"");
     check(app.find("DISABLED") == std::string::npos);
     check(app.find("read-only hook") == std::string::npos);
@@ -65,7 +64,15 @@ int main(int argc, char **argv) {
     ordered(confirm, "if (!loaded || mode != boot_swap::BootCore::Mode::Trial)", "core.confirm()");
     const auto provision = source_between(app, "int provision_command", "}  // namespace");
     ordered(provision, "verify_update_pair()", "core.provision()");
-    const auto ops = read(root + "/boot_swap/esp32_boot_flash.cpp");
+    const auto startup = read(root + "/firmware_update/main/app_main.cpp");
+    has(startup, "repl_config.task_stack_size = 16384;");
+    has(startup, "firmware_update::start();");
+    const auto app_component = read(root + "/firmware_update/main/CMakeLists.txt");
+    has(app_component, "SRCS \"app_main.cpp\"");
+    const auto transport_component = read(root + "/components/ota_transport/CMakeLists.txt");
+    has(transport_component, "REQUIRES firmware_update boot_swap_port");
+    check(transport_component.find("REQUIRES main") == std::string::npos);
+    const auto ops = read(root + "/components/boot_swap_port/src/esp32_boot_flash.cpp");
     has(ops, "#include \"hal/wdt_hal.h\"");
     has(ops, "wdt_hal_context_t rtc_wdt_ctx = RWDT_HAL_CONTEXT_DEFAULT();");
     ordered(ops, "wdt_hal_write_protect_disable(&rtc_wdt_ctx);",

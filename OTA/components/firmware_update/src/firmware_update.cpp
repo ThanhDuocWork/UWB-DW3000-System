@@ -6,7 +6,9 @@
 #include <new>
 
 #include "boot_flash_adapter.h"
+#include "firmware_update.h"
 #include "firmware_update_config.h"
+#include "ota_policy.h"
 #ifdef ENABLE_PI_STATUS
 #include "pi_status_uart.h"
 #endif
@@ -260,9 +262,6 @@ int provision_command(int argc, char **argv)
 }  // namespace
 
 #ifdef ENABLE_OTA_PROBE
-#ifndef OTA_COMMAND_HOST_TEST
-#include "ota_fetch.h"
-#endif
 bool ota_staging_allowed()
 {
     auto &core = app_core();
@@ -275,11 +274,11 @@ bool ota_verify_candidate(size_t file_size)
     return valid_image(SECONDARY_ADDRESS, "B.1", file_size);
 }
 
-void register_ota_probe();
 #endif
 
 #ifndef OTA_COMMAND_HOST_TEST
-extern "C" void app_main()
+namespace firmware_update {
+void start()
 {
     const esp_app_desc_t *running = esp_app_get_description();
     ESP_LOGI(TAG, "BOOT role=%s variant=%s project=%s version=%s reset_reason=%d",
@@ -317,16 +316,6 @@ extern "C" void app_main()
         cmd.func = confirm_command;
     }
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
-#ifdef ENABLE_OTA_PROBE
-    register_ota_probe();
-    register_ota_fetch();
-#endif
-    esp_console_repl_config_t repl_config = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
-    repl_config.prompt = "firmware-update>";
-    repl_config.task_stack_size = 16384;
-    esp_console_dev_uart_config_t uart_config = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
-    esp_console_repl_t *repl = nullptr;
-    ESP_ERROR_CHECK(esp_console_new_repl_uart(&uart_config, &repl_config, &repl));
-    ESP_ERROR_CHECK(esp_console_start_repl(repl));
 }
+}  // namespace firmware_update
 #endif

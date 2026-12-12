@@ -78,7 +78,7 @@ void publish(State state) {
 }
 }
 void esp_restart() { events.push_back("restart"); }
-#include "../firmware_update/main/firmware_update.cpp"
+#include "../components/firmware_update/src/firmware_update.cpp"
 
 enum class Command { Swap, Confirm, Provision, Stage };
 static int invoke(Command command) {

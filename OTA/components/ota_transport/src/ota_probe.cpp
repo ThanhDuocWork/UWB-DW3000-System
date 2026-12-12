@@ -1,7 +1,8 @@
 #include <cstring>
 #include <inttypes.h>
 #include "boot_flash_adapter.h"
-#include "ota_fetch.h"
+#include "ota_transport.h"
+#include "ota_transport_internal.h"
 #include "esp_console.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -17,6 +18,7 @@
 #include "wifi_probe_local.h.example"
 #endif
 
+namespace ota_transport {
 namespace {
 constexpr char tag[] = "ota_probe";
 EventGroupHandle_t events;
@@ -61,7 +63,7 @@ esp_err_t init_station()
 
 } // namespace
 
-bool ota_station_ready()
+bool station_ready()
 {
     if (!PROBE_SSID[0]) {
         ESP_LOGE(tag, "Configure wifi_probe_local.h and rebuild Anchor A");
@@ -90,7 +92,7 @@ int probe(int argc, char **argv)
         ESP_LOGE(tag, "Usage: ota_probe http://PC-IP:8000/uwb_swap_anchor.bin");
         return 1;
     }
-    if (!ota_station_ready()) return 1;
+    if (!station_ready()) return 1;
     esp_http_client_config_t cfg{};
     cfg.url = argv[1];
     cfg.method = HTTP_METHOD_HEAD;
@@ -109,7 +111,7 @@ int probe(int argc, char **argv)
 }
 }
 
-void register_ota_probe()
+void register_probe()
 {
     esp_console_cmd_t cmd{};
     cmd.command = "ota_probe";
@@ -117,3 +119,9 @@ void register_ota_probe()
     cmd.func = probe;
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
 }
+void register_commands()
+{
+    register_probe();
+    register_fetch();
+}
+}  // namespace ota_transport

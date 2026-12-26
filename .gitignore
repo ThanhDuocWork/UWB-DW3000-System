@@ -1,6 +1,7 @@
 # ESP-IDF build output
 /build/
 /build_anchor/
+/build_OTA_Anchor/
 /build_tag/
 /sdkconfig
 /sdkconfig.old

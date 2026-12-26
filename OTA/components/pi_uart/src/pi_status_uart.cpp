@@ -20,6 +20,21 @@ void worker(void *)
     uint8_t input[64], output[64];
     const auto *app = esp_app_get_description();
     const size_t version_len = strnlen(app->version, sizeof(app->version));
+    // Notify once at task startup, before handling any GET_STATUS requests.
+    const auto boot_state = snapshot.load();
+    const size_t boot_len = status_frame(output, uint8_t(boot_state), app->version, version_len,
+                                         StatusKind::Notification);
+    if (boot_len == 0) {
+        ESP_LOGE("pi_uart", "Cannot encode boot status");
+    } else {
+        const int sent = uart_write_bytes(port, output, boot_len);
+        if (sent != int(boot_len)) {
+            ESP_LOGE("pi_uart", "Incomplete boot status TX cmd=0x71 driver=%d/%u", sent, unsigned(boot_len));
+        } else {
+            ESP_LOGI("pi_uart", "Boot TX cmd=0x71 state=%u driver=%d/%u",
+                     unsigned(boot_state), sent, unsigned(boot_len));
+        }
+    }
     auto send_reply = [&](uint8_t cmd, uint8_t reason, const uint8_t *payload) {
         const size_t frame_len = reply_frame(output, cmd, reason, payload, uint8_t(snapshot.load()),
                                              app->version, version_len);

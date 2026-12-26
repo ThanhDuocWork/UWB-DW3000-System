@@ -6,6 +6,7 @@ endif()
 idf_component_register(SRCS "app_main.cpp" REQUIRES ${app_components})
 
 if(SWAP_BOARD_ROLE STREQUAL "anchor" AND SWAP_VARIANT STREQUAL "A")
+    target_link_libraries(${COMPONENT_LIB} PRIVATE idf::ota_transport)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ENABLE_OTA_TRANSPORT=1)
 endif()
 

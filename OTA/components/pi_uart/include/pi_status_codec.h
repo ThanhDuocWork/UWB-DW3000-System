@@ -45,7 +45,10 @@ inline size_t encode(uint8_t *out, uint8_t cmd, const uint8_t *payload, size_t p
     return crc_offset + crc_bytes;
 }
 
-inline size_t status_frame(uint8_t *out, uint8_t state, const char *version, size_t version_len)
+enum class StatusKind : uint8_t { Response = 0xb2, Notification = 0x71 };
+
+inline size_t status_frame(uint8_t *out, uint8_t state, const char *version, size_t version_len,
+                           StatusKind kind = StatusKind::Response)
 {
     uint8_t payload[4 + 32 + 1 + 6]{};
     if (version_len > 32) return 0;
@@ -60,7 +63,7 @@ inline size_t status_frame(uint8_t *out, uint8_t state, const char *version, siz
     std::memcpy(payload + 4, version, version_len);
     payload[4 + version_len] = 6;
     std::memcpy(payload + 5 + version_len, "anchor", 6);
-    return encode(out, 0xb2, payload, 11 + version_len);
+    return encode(out, static_cast<uint8_t>(kind), payload, 11 + version_len);
 }
 
 inline size_t reply_frame(uint8_t *out, uint8_t cmd, uint8_t reason, const uint8_t *payload,
@@ -103,9 +106,11 @@ public:
         const auto *payload = bytes + header_bytes;
         reset();
         const auto command_class = cmd >> 4;
-        if (cmd == nack_command || command_class == 0xb || command_class == 7) return;
+        if (cmd == nack_command) return; // Never NACK a NACK.
         if (bytes[crc_offset] != uint8_t(crc) || bytes[crc_offset + 1] != uint8_t(crc >> 8)) {
             report(cmd, 3, payload);
+        } else if (command_class == 0xb || command_class == 7) {
+            return;
         } else if (cmd == trigger_command) {
             report(cmd, has_valid_trigger_lengths(payload, payload_len) ? 0 : 1, payload);
         } else if (cmd == status_command) {

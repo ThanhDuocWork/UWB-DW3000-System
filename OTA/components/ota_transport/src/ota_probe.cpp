@@ -12,6 +12,11 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "nvs_flash.h"
+#if OTA_NO_SWAP
+#include "esp_timer.h"
+#include "freertos/task.h"
+#include "pi_status_uart.h"
+#endif
 #if __has_include("wifi_probe_local.h")
 #include "wifi_probe_local.h"
 #else
@@ -63,7 +68,7 @@ esp_err_t init_station()
 
 } // namespace
 
-bool station_ready()
+static bool prepare_station()
 {
     if (!PROBE_SSID[0]) {
         TASK_LOGE(tag, "Configure wifi_probe_local.h and rebuild Anchor A");
@@ -74,6 +79,31 @@ bool station_ready()
         TASK_LOGE(tag, "Station init failed: %s; reset before retry", esp_err_to_name(init));
         return false;
     }
+    return true;
+}
+
+#if OTA_NO_SWAP
+bool wait_for_station()
+{
+    const int64_t deadline = esp_timer_get_time() + 180000000;
+    const bool ready = prepare_station();
+    int64_t retry_at = 0;
+    while (!pi_status::cancelled() && esp_timer_get_time() < deadline) {
+        if (ready && (xEventGroupGetBits(events) & online)) return true;
+        if (ready && esp_timer_get_time() >= retry_at) {
+            const auto err = esp_wifi_connect();
+            if (err != ESP_OK) TASK_LOGW(tag, "STA connect: %s", esp_err_to_name(err));
+            retry_at = esp_timer_get_time() + 5000000;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return false;
+}
+#endif
+
+bool station_ready()
+{
+    if (!prepare_station()) return false;
     if (!(xEventGroupGetBits(events) & online)) {
         xEventGroupClearBits(events, offline);
         if (esp_wifi_connect() != ESP_OK || !(xEventGroupWaitBits(events, online | offline,

@@ -95,12 +95,34 @@ class ServerTest(unittest.TestCase):
 
         request("/F1/manifest.json", expected=503)
         request("/F10/manifest.json", expected=503)
+        for suffix in "abcdef":
+            request(f"/F4{suffix}/manifest.json")
         request("/../.git/config", expected=404)
         anchor = b"fixture" * 2000
         server.routes = build_routes(base, anchor, b"tag", b"old")
         request("/F3/manifest.json", expected=404)
         with self.assertRaises(json.JSONDecodeError):
             json.loads(request("/F4/manifest.json"))
+        digest = hashlib.sha256(anchor).hexdigest()
+        for suffix in "abcdef":
+            with self.subTest(case="F4" + suffix):
+                url = f"{base}/F4{suffix}/firmware.bin"
+                expected = {
+                    "project": "UWB-DW3000", "role": "anchor", "version": "A.2",
+                    "size": len(anchor), "sha256": digest, "image_url": url,
+                }
+                if suffix == "a":
+                    del expected["project"]
+                else:
+                    expected.update({
+                        "b": {"size": str(len(anchor))},
+                        "c": {"size": 0},
+                        "d": {"sha256": digest[:63]},
+                        "e": {"image_url": ""},
+                        "f": {"image_url": "https://" + url[7:]},
+                    }[suffix])
+                self.assertEqual(json.loads(request(f"/F4{suffix}/manifest.json")), expected)
+                request(f"/F4{suffix}/firmware.bin", expected=404)
         server.manifest_delay = 20
         for case in ("F1", "F2", "F5", "F6", "F7", "F8", "F9", "F10"):
             with self.subTest(case=case):
@@ -113,11 +135,15 @@ class ServerTest(unittest.TestCase):
                     else:
                         sleep.assert_not_called()
                 manifest = json.loads(raw)
+                self.assertEqual(manifest["project"], "UWB-DW3000")
+                self.assertRegex(manifest["sha256"], r"^[0-9a-f]{64}$")
+                self.assertIs(type(manifest["size"]), int)
                 version = "A.3" if case == "F10" else "A.2"
                 self.assertEqual((manifest["role"], manifest["version"]), ("anchor", version))
                 image_path = f"/{case}/firmware.bin"
                 self.assertEqual(manifest["image_url"], base + image_path)
                 if case == "F6":
+                    self.assertEqual((manifest["size"], manifest["sha256"]), (len(anchor), digest))
                     request(image_path, expected=404)
                     continue
                 image = request(image_path)

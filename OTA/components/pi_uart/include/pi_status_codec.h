@@ -7,6 +7,7 @@
 namespace pi_status {
 constexpr uint8_t trigger_command = 0x31;
 constexpr uint8_t status_command = 0x32;
+constexpr uint8_t abort_command = 0x51;
 constexpr uint8_t nack_command = 0xff;
 constexpr size_t max_payload_bytes = 512;
 constexpr size_t header_bytes = 5;
@@ -47,23 +48,37 @@ inline size_t encode(uint8_t *out, uint8_t cmd, const uint8_t *payload, size_t p
 
 enum class StatusKind : uint8_t { Response = 0xb2, Notification = 0x71 };
 
-inline size_t status_frame(uint8_t *out, uint8_t state, const char *version, size_t version_len,
+struct Status {
+    State state;
+    uint8_t percent;
+    uint8_t error;
+};
+
+inline Status published_status(State state)
+{
+    const bool complete = state == State::SwapRequested || state == State::Trial || state == State::Confirmed;
+    return {state, uint8_t(complete ? 100 : 0), uint8_t(state == State::Error ? 11 : 0)};
+}
+
+inline size_t status_frame(uint8_t *out, Status status, const char *version, size_t version_len,
                            StatusKind kind = StatusKind::Response)
 {
     uint8_t payload[4 + 32 + 1 + 6]{};
     if (version_len > 32) return 0;
-    payload[0] = state;
-    const auto mode = static_cast<State>(state);
-    const bool transfer_complete =
-        mode == State::SwapRequested || mode == State::Trial || mode == State::Confirmed;
-    payload[1] = transfer_complete ? 100 : 0;
-    constexpr uint8_t swap_error = 11;
-    payload[2] = mode == State::Error ? swap_error : 0;
+    payload[0] = uint8_t(status.state);
+    payload[1] = status.percent;
+    payload[2] = status.error;
     payload[3] = uint8_t(version_len);
     std::memcpy(payload + 4, version, version_len);
     payload[4 + version_len] = 6;
     std::memcpy(payload + 5 + version_len, "anchor", 6);
     return encode(out, static_cast<uint8_t>(kind), payload, 11 + version_len);
+}
+
+inline size_t status_frame(uint8_t *out, uint8_t state, const char *version, size_t version_len,
+                           StatusKind kind = StatusKind::Response)
+{
+    return status_frame(out, published_status(State(state)), version, version_len, kind);
 }
 
 inline size_t reply_frame(uint8_t *out, uint8_t cmd, uint8_t reason, const uint8_t *payload,
@@ -86,9 +101,11 @@ inline size_t reply_frame(uint8_t *out, uint8_t cmd, uint8_t reason, const uint8
 }
 
 class Decoder {
+    bool enable_abort;
     uint8_t bytes[header_bytes + max_payload_bytes + crc_bytes]{};
     size_t used = 0;
 public:
+    explicit Decoder(bool enable_abort = false) : enable_abort(enable_abort) {}
     void reset() { used = 0; }
     // Payload is valid only during the callback; nonzero reason means NACK.
     template<class F> void push(uint8_t b, F report)
@@ -115,6 +132,8 @@ public:
             report(cmd, has_valid_trigger_lengths(payload, payload_len) ? 0 : 1, payload);
         } else if (cmd == status_command) {
             report(cmd, payload_len ? 1 : 0, payload);
+        } else if (cmd == abort_command && enable_abort) {
+            if (!payload_len) report(cmd, 0, payload);
         } else if (command_class != 5) {
             report(cmd, 2, payload);
         }

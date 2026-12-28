@@ -1,5 +1,7 @@
 #pragma once
+#include <cstdint>
 
 namespace firmware_update {
-void start();
+using Download = uint8_t (*)(const char *version, const char *url);
+void start(Download download = nullptr);
 }

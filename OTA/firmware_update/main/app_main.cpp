@@ -5,9 +5,15 @@
 #endif
 
 #include "esp_console.h"
+#ifdef OTA_NO_SWAP
+#include "pi_status_uart.h"
+#endif
 
 extern "C" void app_main()
 {
+#ifdef OTA_NO_SWAP
+    firmware_update::start(ota_download);
+#else
     firmware_update::start();
 #ifdef ENABLE_OTA_TRANSPORT
     ota_transport::register_commands();
@@ -20,4 +26,5 @@ extern "C" void app_main()
     esp_console_repl_t *repl = nullptr;
     ESP_ERROR_CHECK(esp_console_new_repl_uart(&uart_config, &repl_config, &repl));
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
+#endif
 }

@@ -2,6 +2,7 @@
 /build/
 /build_anchor/
 /build_OTA_Anchor/
+/build_OTA_Anchor_M4_A2/
 /build_tag/
 /sdkconfig
 /sdkconfig.old

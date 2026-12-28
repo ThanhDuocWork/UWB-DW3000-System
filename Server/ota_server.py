@@ -11,7 +11,23 @@ from pathlib import Path
 SLOT_BYTES = 0x180000
 TARGET = "A.2"
 CHUNK_BYTES = 4096
-CASES = tuple(f"F{i}" for i in range(1, 11))
+SCHEMA_CASES = ("F4a", "F4b", "F4c", "F4d", "F4e", "F4f")
+CASES = ("F1", "F2", "F3", "F4", *SCHEMA_CASES, "F5", "F6", "F7", "F8", "F9", "F10")
+
+
+def invalidate_schema(case, manifest):
+    if case == "F4a":
+        del manifest["project"]
+    elif case == "F4b":
+        manifest["size"] = str(manifest["size"])
+    elif case == "F4c":
+        manifest["size"] = 0
+    elif case == "F4d":
+        manifest["sha256"] = manifest["sha256"][:-1]
+    elif case == "F4e":
+        manifest["image_url"] = ""
+    elif case == "F4f":
+        manifest["image_url"] = manifest["image_url"].replace("http://", "https://", 1)
 
 
 def read_image(path, role, *, different_version=False):
@@ -44,7 +60,10 @@ def build_routes(base_url, anchor=None, tag=None, wrong_version=None):
             routes[manifest_path] = (200, "application/json", b'{"role":')
             continue
         image = anchor
-        if case == "F7":
+        if case in SCHEMA_CASES:
+            # Schema rejection precedes image access, even without --anchor.
+            image = anchor or bytes(CHUNK_BYTES)
+        elif case == "F7":
             image = bytes(CHUNK_BYTES)
         elif case == "F8":
             image = tag
@@ -57,15 +76,18 @@ def build_routes(base_url, anchor=None, tag=None, wrong_version=None):
         if case == "F2":
             digest = ("1" if digest[0] == "0" else "0") + digest[1:]
         manifest = {
+            "project": "UWB-DW3000",
             "role": "anchor",
             "version": "A.3" if case == "F10" else TARGET,
             "size": SLOT_BYTES + 1 if case == "F5" else len(image),
             "sha256": digest,
             "image_url": base_url + image_path,
         }
-        routes[manifest_path] = (200, "application/json", json.dumps(manifest).encode())
-        if case != "F6":
+        if case in SCHEMA_CASES:
+            invalidate_schema(case, manifest)
+        elif case != "F6":
             routes[image_path] = (200, "application/octet-stream", image)
+        routes[manifest_path] = (200, "application/json", json.dumps(manifest).encode())
     return routes
 
 

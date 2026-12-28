@@ -79,7 +79,11 @@ bool checked_layout(boot_swap::Partition *parts, char (*labels)[17])
     return valid;
 }
 
-bool valid_image(uint32_t address, const char *version, size_t file_size = 0)
+enum ImageResult : uint8_t {
+    image_ok = 0, wrong_role = 4, wrong_version = 5, wrong_size = 6, invalid_image = 13
+};
+
+ImageResult check_image(uint32_t address, const char *version, size_t file_size)
 {
     const esp_partition_pos_t position{address, SLOT_SIZE};
     esp_image_metadata_t metadata{};
@@ -90,7 +94,8 @@ bool valid_image(uint32_t address, const char *version, size_t file_size = 0)
              " chip_id=%u metadata_ok=%s", address, esp_err_to_name(verify_err),
              static_cast<unsigned>(verify_err), metadata.image_len, metadata.image.chip_id,
              metadata_ok ? "yes" : "no");
-    if (verify_err != ESP_OK || !metadata_ok || (file_size && metadata.image_len != file_size)) return false;
+    if (verify_err != ESP_OK || !metadata_ok) return invalid_image;
+    if (file_size && metadata.image_len != file_size) return wrong_size;
     esp_app_desc_t desc{};
     const esp_err_t desc_err = esp_flash_read(nullptr, &desc, address + APP_DESC_OFFSET, sizeof(desc));
     const bool magic_ok = desc_err == ESP_OK && desc.magic_word == ESP_APP_DESC_MAGIC_WORD;
@@ -103,7 +108,14 @@ bool valid_image(uint32_t address, const char *version, size_t file_size = 0)
              address + APP_DESC_OFFSET, esp_err_to_name(desc_err), static_cast<unsigned>(desc_err),
              magic_ok ? "ok" : "bad", desc.project_name, project_ok ? "yes" : "no",
              desc.version, version, version_ok ? "yes" : "no");
-    return desc_err == ESP_OK && magic_ok && project_ok && version_ok;
+    if (!magic_ok) return invalid_image;
+    if (!project_ok) return wrong_role;
+    return version_ok ? image_ok : wrong_version;
+}
+
+bool valid_image(uint32_t address, const char *version, size_t file_size = 0)
+{
+    return check_image(address, version, file_size) == image_ok;
 }
 
 bool actual_layout_valid()
@@ -128,10 +140,12 @@ bool verify_running_primary(const char *version)
     return actual_layout_valid() && running_is(version) && valid_image(PRIMARY_ADDRESS, version);
 }
 
+#ifndef OTA_NO_SWAP
 bool verify_update_pair()
 {
     return verify_running_primary("A.1") && valid_image(SECONDARY_ADDRESS, "B.1");
 }
+#endif
 
 #ifndef OTA_COMMAND_HOST_TEST
 bool journal_address(uint32_t address, unsigned size)
@@ -185,6 +199,7 @@ boot_swap::BootCore &app_core()
 
 #endif
 
+#ifndef OTA_NO_SWAP
 int swap_command(int, char **)
 {
     if (std::strcmp(SWAP_VARIANT, "A") != 0) {
@@ -241,6 +256,7 @@ int confirm_command(int, char **)
     return 0;
 }
 
+#endif
 #ifndef OTA_COMMAND_HOST_TEST
 void log_slot(const char *label, uint32_t address)
 {
@@ -256,6 +272,7 @@ void log_slot(const char *label, uint32_t address)
 
 #endif
 
+#ifndef OTA_NO_SWAP
 int provision_command(int argc, char **argv)
 {
     if (argc != 2 || std::strcmp(argv[1], "ERASE") != 0) {
@@ -282,6 +299,7 @@ int provision_command(int argc, char **argv)
 #endif
     return 0;
 }
+#endif
 }  // namespace
 
 #ifdef ENABLE_OTA_PROBE
@@ -311,8 +329,25 @@ bool ota_verify_candidate(size_t file_size)
 #endif
 
 #ifndef OTA_COMMAND_HOST_TEST
+#ifdef OTA_NO_SWAP
+uint8_t ota_verify_download(size_t size, const char *version)
+{
+    return check_image(SECONDARY_ADDRESS, version, size);
+}
+
+namespace {
+firmware_update::Download download_image;
+
+uint8_t stage_download(const char *version, const char *url)
+{
+    constexpr uint8_t preflight_error = 11;
+    if (!ota_staging_allowed()) return preflight_error;
+    return download_image(version, url);
+}
+}
+#endif
 namespace firmware_update {
-void start()
+void start([[maybe_unused]] Download download)
 {
     const esp_app_desc_t *running = esp_app_get_description();
     TASK_LOGI(TAG, "BOOT role=%s variant=%s project=%s version=%s reset_reason=%d",
@@ -328,11 +363,24 @@ void start()
         if (app_core().mode() == Mode::Idle)
             initial = running_is("B.1") ? pi_status::State::Confirmed : pi_status::State::Idle;
     }
+#ifdef OTA_NO_SWAP
+    char elf_hash[65]{};
+    esp_app_get_elf_sha256(elf_hash, sizeof(elf_hash));
+    TASK_LOGI(TAG, "OTA_NO_SWAP=ON PI_UART_DIAG=OFF ELF SHA256=%s", elf_hash);
+    if (initial == pi_status::State::Idle && running_is("A.1") && download) {
+        download_image = download;
+        pi_status::set_download(stage_download);
+    } else {
+        initial = pi_status::State::Error;
+        TASK_LOGE(TAG, "UART staging requires Anchor A.1 and valid Idle journal");
+    }
+#endif
     pi_status::start(initial);
 #endif
 #ifdef ENABLE_ANCHOR_RADIO
     anchor_radio::start();
 #endif
+#ifndef OTA_NO_SWAP
     TASK_LOGI(TAG, "Boot swap enabled; image/layout preflight runs at each command");
     esp_console_cmd_t cmd{};
     cmd.command = "provision";
@@ -350,6 +398,7 @@ void start()
         cmd.func = confirm_command;
     }
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
+#endif
 }
 }  // namespace firmware_update
 #endif

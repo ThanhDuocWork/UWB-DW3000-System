@@ -17,6 +17,9 @@ configure_file("${CMAKE_CURRENT_LIST_DIR}/include/firmware_update_config.h.in"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/firmware_update_config.h" @ONLY)
 target_include_directories(${COMPONENT_LIB} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_features(${COMPONENT_LIB} PRIVATE cxx_std_17)
+if(OTA_NO_SWAP)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE OTA_NO_SWAP=1)
+endif()
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wall -Wextra -Werror)
 
 if(SWAP_BOARD_ROLE STREQUAL "anchor")

@@ -2,10 +2,16 @@
 #include <iostream>
 #include <string>
 #include "uwb_log.h"
+#include "task_log.h"
+#include <cstdio>
 
 #define CHECK(expr) do { if (!(expr)) { std::cerr << "Line " << __LINE__ << ": " #expr "\n"; std::exit(1); } } while (false)
 
 int main() {
+    char line[96];
+    std::snprintf(line, sizeof(line), TASK_LOG_PREFIX "GET_STATUS state=%d",
+                  "I", 868UL, 0, "pi_uart", "pi_status", 0);
+    CHECK(std::string(line) == "I (868) [CPU0] pi_uart: [pi_status] GET_STATUS state=0");
     const std::string boundary(23, 'a');
     const std::string overlong = boundary + "b";
     const std::string huge(4096, 'z');

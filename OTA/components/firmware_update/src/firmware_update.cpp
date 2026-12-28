@@ -22,7 +22,7 @@
 #include "esp_flash_encrypt.h"
 #include "esp_flash_partitions.h"
 #include "esp_image_format.h"
-#include "esp_log.h"
+#include "task_log.h"
 #include "esp_partition.h"
 #include "esp_system.h"
 #endif
@@ -44,24 +44,39 @@ bool checked_layout(boot_swap::Partition *parts, char (*labels)[17])
     std::unique_ptr<esp_partition_info_t[]> entries(new (std::nothrow)
         esp_partition_info_t[ESP_PARTITION_TABLE_MAX_LEN / sizeof(esp_partition_info_t)]);
     if (!entries) {
-        ESP_LOGE(TAG, "No heap for partition table verification");
+        TASK_LOGE(TAG, "No heap for partition table verification");
         return false;
     }
     auto *table = entries.get();
     uint32_t flash_size = 0;
-    if (esp_flash_get_size(nullptr, &flash_size) != ESP_OK ||
-        esp_flash_read(nullptr, table, ESP_PARTITION_TABLE_OFFSET, ESP_PARTITION_TABLE_MAX_LEN) != ESP_OK)
+    auto err = esp_flash_get_size(nullptr, &flash_size);
+    if (err != ESP_OK) {
+        TASK_LOGE(TAG, "Flash size query failed: %s", esp_err_to_name(err));
         return false;
+    }
+    err = esp_flash_read(nullptr, table, ESP_PARTITION_TABLE_OFFSET, ESP_PARTITION_TABLE_MAX_LEN);
+    if (err != ESP_OK) {
+        TASK_LOGE(TAG, "Partition table read failed: %s", esp_err_to_name(err));
+        return false;
+    }
     int count = 0;
-    if (esp_partition_table_verify(table, true, &count) != ESP_OK ||
-        count != static_cast<int>(boot_swap::kPartitionCount)) return false;
+    err = esp_partition_table_verify(table, true, &count);
+    if (err != ESP_OK || count != static_cast<int>(boot_swap::kPartitionCount)) {
+        TASK_LOGE(TAG, "Partition table rejected: err=%s entries=%d expected=%u",
+                 esp_err_to_name(err), count, unsigned(boot_swap::kPartitionCount));
+        return false;
+    }
     for (int i = 0; i < count; ++i) {
         std::memcpy(labels[i], table[i].label, 16);
         parts[i] = {labels[i], table[i].type, table[i].subtype,
                     table[i].pos.offset, table[i].pos.size, table[i].flags};
     }
-    return boot_swap::layout_valid(parts, static_cast<unsigned>(count),
-                                   flash_size, esp_flash_encryption_enabled());
+    const bool encrypted = esp_flash_encryption_enabled();
+    const bool valid = boot_swap::layout_valid(parts, static_cast<unsigned>(count), flash_size, encrypted);
+    if (!valid) {
+        TASK_LOGE(TAG, "Layout mismatch: flash=%u bytes encrypted=%d", unsigned(flash_size), int(encrypted));
+    }
+    return valid;
 }
 
 bool valid_image(uint32_t address, const char *version, size_t file_size = 0)
@@ -71,7 +86,7 @@ bool valid_image(uint32_t address, const char *version, size_t file_size = 0)
     const esp_err_t verify_err = esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &position, &metadata);
     const bool metadata_ok = metadata.image_len != 0 && metadata.image_len <= SLOT_SIZE &&
                              metadata.image.chip_id == ESP_CHIP_ID_ESP32;
-    ESP_LOGI(TAG, "Image verify address=0x%08" PRIx32 " exit err=%s(0x%x) len=%" PRIu32
+    TASK_LOGI(TAG, "Image verify address=0x%08" PRIx32 " exit err=%s(0x%x) len=%" PRIu32
              " chip_id=%u metadata_ok=%s", address, esp_err_to_name(verify_err),
              static_cast<unsigned>(verify_err), metadata.image_len, metadata.image.chip_id,
              metadata_ok ? "yes" : "no");
@@ -83,7 +98,7 @@ bool valid_image(uint32_t address, const char *version, size_t file_size = 0)
                                                        sizeof(desc.project_name)) == 0;
     const bool version_ok = magic_ok && std::strncmp(desc.version, version,
                                                        sizeof(desc.version)) == 0;
-    ESP_LOGI(TAG, "Image descriptor address=0x%08" PRIx32 " err=%s(0x%x) magic=%s "
+    TASK_LOGI(TAG, "Image descriptor address=0x%08" PRIx32 " err=%s(0x%x) magic=%s "
              "project=%.32s project_ok=%s version=%.32s expected=%.32s version_ok=%s",
              address + APP_DESC_OFFSET, esp_err_to_name(desc_err), static_cast<unsigned>(desc_err),
              magic_ok ? "ok" : "bad", desc.project_name, project_ok ? "yes" : "no",
@@ -130,7 +145,7 @@ bool journal_address(uint32_t address, unsigned size)
 bool app_read(uint32_t address, void *data, unsigned size)
 {
     const esp_err_t err = esp_flash_read(nullptr, data, address, size);
-    if (err != ESP_OK) ESP_LOGE(TAG, "Flash read at 0x%08" PRIx32 ": %s", address, esp_err_to_name(err));
+    if (err != ESP_OK) TASK_LOGE(TAG, "Flash read at 0x%08" PRIx32 ": %s", address, esp_err_to_name(err));
     return err == ESP_OK;
 }
 
@@ -138,6 +153,10 @@ bool app_write(uint32_t address, const void *data, unsigned size)
 {
     const bool in_journal = journal_address(address, size);
     const esp_err_t err = in_journal ? esp_flash_write(nullptr, data, address, size) : ESP_ERR_INVALID_ARG;
+    if (err != ESP_OK) {
+        TASK_LOGE("ota_storage", "Journal write failed: address=0x%08" PRIx32 " bytes=%u err=%s",
+                 address, size, esp_err_to_name(err));
+    }
     return in_journal && err == ESP_OK;
 }
 
@@ -147,6 +166,10 @@ bool app_erase(uint32_t sector)
     const bool in_journal = journal_address(address, boot_swap::kSectorSize);
     const esp_err_t err = in_journal ? esp_flash_erase_region(nullptr, address, boot_swap::kSectorSize)
                                      : ESP_ERR_INVALID_ARG;
+    if (err != ESP_OK) {
+        TASK_LOGE("ota_storage", "Journal erase failed: address=0x%08" PRIx32 " err=%s",
+                 address, esp_err_to_name(err));
+    }
     return in_journal && err == ESP_OK;
 }
 
@@ -165,7 +188,7 @@ boot_swap::BootCore &app_core()
 int swap_command(int, char **)
 {
     if (std::strcmp(SWAP_VARIANT, "A") != 0) {
-        ESP_LOGE(TAG, "Swap is only requested from firmware A");
+        TASK_LOGE(TAG, "Swap is only requested from firmware A");
         return 1;
     }
     auto &core = app_core();
@@ -173,10 +196,10 @@ int swap_command(int, char **)
         !core.load() ||
         core.mode() != boot_swap::BootCore::Mode::Idle ||
         !core.request_update()) {
-        ESP_LOGE(TAG, "Swap request FAIL");
+        TASK_LOGE(TAG, "Swap request FAIL");
         return 1;
     }
-    ESP_LOGW(TAG, "Swap request committed; resetting into bootloader");
+    TASK_LOGW(TAG, "Swap request committed; resetting into bootloader");
 #ifdef ENABLE_PI_STATUS
     pi_status::publish(pi_status::State::SwapRequested);
 #endif
@@ -187,31 +210,31 @@ int swap_command(int, char **)
 int confirm_command(int, char **)
 {
     if (std::strcmp(SWAP_VARIANT, "B") != 0) {
-        ESP_LOGE(TAG, "Confirm is only available from firmware B");
+        TASK_LOGE(TAG, "Confirm is only available from firmware B");
         return 1;
     }
     auto &core = app_core();
     if (!verify_running_primary("B.1")) {
-        ESP_LOGE(TAG, "Confirm FAIL: layout, running descriptor, or image preflight failed");
+        TASK_LOGE(TAG, "Confirm FAIL: layout, running descriptor, or image preflight failed");
         return 1;
     }
     const bool loaded = core.load_status() == boot_swap::BootCore::JournalStatus::Valid;
     const auto mode = core.mode();
     if (!loaded || mode != boot_swap::BootCore::Mode::Trial) {
-        ESP_LOGE(TAG, "Confirm FAIL: firmware is not in Trial");
+        TASK_LOGE(TAG, "Confirm FAIL: firmware is not in Trial");
         return 1;
     }
 #ifdef ENABLE_ANCHOR_RADIO
     if (!anchor_radio::received_from_tag()) {
-        ESP_LOGE(TAG, "Confirm refused: no verified UWB frame from Tag this boot; still Trial");
+        TASK_LOGE(TAG, "Confirm refused: no verified UWB frame from Tag this boot; still Trial");
         return 1;
     }
 #endif
     if (!core.confirm()) {
-        ESP_LOGE(TAG, "Failed to commit Trial confirmation");
+        TASK_LOGE(TAG, "Failed to commit Trial confirmation");
         return 1;
     }
-    ESP_LOGI(TAG, "Firmware B confirmed; swap is now Idle");
+    TASK_LOGI(TAG, "Firmware B confirmed; swap is now Idle");
 #ifdef ENABLE_PI_STATUS
     pi_status::publish(pi_status::State::Confirmed);
 #endif
@@ -224,10 +247,10 @@ void log_slot(const char *label, uint32_t address)
     esp_app_desc_t desc{};
     if (!app_read(address + APP_DESC_OFFSET, &desc, sizeof(desc)) ||
         desc.magic_word != ESP_APP_DESC_MAGIC_WORD) {
-        ESP_LOGI(TAG, "%s descriptor unavailable (slot may be unstaged)", label);
+        TASK_LOGI(TAG, "%s descriptor unavailable (slot may be unstaged)", label);
         return;
     }
-    ESP_LOGI(TAG, "%s descriptor project=%.32s version=%.32s (not image verification)",
+    TASK_LOGI(TAG, "%s descriptor project=%.32s version=%.32s (not image verification)",
              label, desc.project_name, desc.version);
 }
 
@@ -236,24 +259,24 @@ void log_slot(const char *label, uint32_t address)
 int provision_command(int argc, char **argv)
 {
     if (argc != 2 || std::strcmp(argv[1], "ERASE") != 0) {
-        ESP_LOGE(TAG, "Usage: provision ERASE (only on pristine journals)");
+        TASK_LOGE(TAG, "Usage: provision ERASE (only on pristine journals)");
         return 1;
     }
     if (std::strcmp(SWAP_VARIANT, "A") != 0) {
-        ESP_LOGE(TAG, "Provision only from image A");
+        TASK_LOGE(TAG, "Provision only from image A");
         return 1;
     }
     if (!verify_update_pair()) {
-        ESP_LOGE(TAG, "Provision refused: layout or image A/B preflight FAIL");
+        TASK_LOGE(TAG, "Provision refused: layout or image A/B preflight FAIL");
         return 1;
     }
     auto &core = app_core();
     if (!core.provision() || !core.load() ||
         core.mode() != boot_swap::BootCore::Mode::Idle) {
-        ESP_LOGE(TAG, "Provision FAIL: journals must be blank; no automatic repair");
+        TASK_LOGE(TAG, "Provision FAIL: journals must be blank; no automatic repair");
         return 1;
     }
-    ESP_LOGI(TAG, "Journal provision PASS: Idle; swap command available");
+    TASK_LOGI(TAG, "Journal provision PASS: Idle; swap command available");
 #ifdef ENABLE_PI_STATUS
     pi_status::publish(pi_status::State::Idle);
 #endif
@@ -265,8 +288,19 @@ int provision_command(int argc, char **argv)
 bool ota_staging_allowed()
 {
     auto &core = app_core();
-    return verify_running_primary("A.1") && core.load() &&
-           core.mode() == boot_swap::BootCore::Mode::Idle;
+    if (!verify_running_primary("A.1")) {
+        TASK_LOGE(TAG, "Staging blocked: primary A.1 preflight failed");
+        return false;
+    }
+    if (!core.load()) {
+        TASK_LOGE(TAG, "Staging blocked: journal load failed");
+        return false;
+    }
+    if (core.mode() != boot_swap::BootCore::Mode::Idle) {
+        TASK_LOGW(TAG, "Staging refused: journal mode=%u, expected Idle", unsigned(core.mode()));
+        return false;
+    }
+    return true;
 }
 
 bool ota_verify_candidate(size_t file_size)
@@ -281,7 +315,7 @@ namespace firmware_update {
 void start()
 {
     const esp_app_desc_t *running = esp_app_get_description();
-    ESP_LOGI(TAG, "BOOT role=%s variant=%s project=%s version=%s reset_reason=%d",
+    TASK_LOGI(TAG, "BOOT role=%s variant=%s project=%s version=%s reset_reason=%d",
              SWAP_BOARD_ROLE, SWAP_VARIANT, running->project_name, running->version,
              static_cast<int>(esp_reset_reason()));
     log_slot("Primary", PRIMARY_ADDRESS);
@@ -299,7 +333,7 @@ void start()
 #ifdef ENABLE_ANCHOR_RADIO
     anchor_radio::start();
 #endif
-    ESP_LOGI(TAG, "Boot swap enabled; image/layout preflight runs at each command");
+    TASK_LOGI(TAG, "Boot swap enabled; image/layout preflight runs at each command");
     esp_console_cmd_t cmd{};
     cmd.command = "provision";
     cmd.help = "Explicitly provision blank swap journal after A/B preflight: provision ERASE";

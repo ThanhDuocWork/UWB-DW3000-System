@@ -5,7 +5,7 @@
 #include "ota_transport_internal.h"
 #include "esp_console.h"
 #include "esp_http_client.h"
-#include "esp_log.h"
+#include "task_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
@@ -28,7 +28,7 @@ void station_event(void *, esp_event_base_t base, int32_t, void *data)
 {
     if (base == IP_EVENT) {
         auto *ip = static_cast<ip_event_got_ip_t *>(data);
-        ESP_LOGI(tag, "STA IP: " IPSTR, IP2STR(&ip->ip_info.ip));
+        TASK_LOGI(tag, "STA IP: " IPSTR, IP2STR(&ip->ip_info.ip));
         xEventGroupClearBits(events, offline);
         xEventGroupSetBits(events, online);
     } else {
@@ -66,19 +66,19 @@ esp_err_t init_station()
 bool station_ready()
 {
     if (!PROBE_SSID[0]) {
-        ESP_LOGE(tag, "Configure wifi_probe_local.h and rebuild Anchor A");
+        TASK_LOGE(tag, "Configure wifi_probe_local.h and rebuild Anchor A");
         return false;
     }
     static const esp_err_t init = init_station();
     if (init != ESP_OK) {
-        ESP_LOGE(tag, "Station init failed: %s; reset before retry", esp_err_to_name(init));
+        TASK_LOGE(tag, "Station init failed: %s; reset before retry", esp_err_to_name(init));
         return false;
     }
     if (!(xEventGroupGetBits(events) & online)) {
         xEventGroupClearBits(events, offline);
         if (esp_wifi_connect() != ESP_OK || !(xEventGroupWaitBits(events, online | offline,
             pdFALSE, pdFALSE, pdMS_TO_TICKS(20000)) & online)) {
-            ESP_LOGE(tag, "Wi-Fi connection failed or no IP within 20 s");
+            TASK_LOGE(tag, "Wi-Fi connection failed or no IP within 20 s");
             return false;
         }
     }
@@ -89,7 +89,7 @@ namespace {
 int probe(int argc, char **argv)
 {
     if (argc != 2 || std::strncmp(argv[1], "http://", 7) != 0) {
-        ESP_LOGE(tag, "Usage: ota_probe http://PC-IP:8000/uwb_swap_anchor.bin");
+        TASK_LOGE(tag, "Usage: ota_probe http://PC-IP:8000/uwb_swap_anchor.bin");
         return 1;
     }
     if (!station_ready()) return 1;
@@ -99,13 +99,16 @@ int probe(int argc, char **argv)
     cfg.timeout_ms = 5000;
     cfg.disable_auto_redirect = true;
     auto client = esp_http_client_init(&cfg);
-    if (!client) return 1;
+    if (!client) {
+        TASK_LOGE(tag, "HTTP HEAD client initialization failed");
+        return 1;
+    }
     const auto err = esp_http_client_open(client, 0);
     const int64_t length = err == ESP_OK ? esp_http_client_fetch_headers(client) : -1;
     const int status = esp_http_client_get_status_code(client);
     esp_http_client_cleanup(client);
     const bool ok = err == ESP_OK && status == 200 && length > 0 && length <= boot_swap::kLayout[4].size;
-    ESP_LOGI(tag, "HEAD %s status=%d bytes=%" PRId64 " open=%s (image not downloaded or verified)",
+    TASK_LOGI(tag, "HEAD %s status=%d bytes=%" PRId64 " open=%s (image not downloaded or verified)",
              ok ? "PASS" : "FAIL", status, length, esp_err_to_name(err));
     return ok ? 0 : 1;
 }

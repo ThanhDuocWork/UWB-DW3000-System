@@ -10,9 +10,9 @@
 #define ENABLE_OTA_PROBE
 #define ENABLE_ANCHOR_RADIO
 #define ENABLE_PI_STATUS
-#define ESP_LOGE(...) ((void)0)
-#define ESP_LOGI(...) ((void)0)
-#define ESP_LOGW(...) ((void)0)
+#define TASK_LOGE(...) ((void)0)
+#define TASK_LOGI(...) ((void)0)
+#define TASK_LOGW(...) ((void)0)
 
 namespace boot_swap { using BootCore = Core<64, 3>; }
 using Engine = boot_swap::BootCore;

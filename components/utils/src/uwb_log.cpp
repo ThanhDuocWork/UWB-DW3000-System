@@ -1,4 +1,5 @@
 #include "uwb_log.h"
+#include "task_log.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -162,17 +163,31 @@ extern "C" bool uwb_log_is_enabled(uwb_log_level_t level, const char *tag, uint3
 
 extern "C" void uwb_log_vwrite(uwb_log_level_t level, uint32_t flag, const char *tag, const char *file, int line, const char *fmt, va_list args)
 {
-    const unsigned long long timestamp_ms = (unsigned long long)(esp_timer_get_time() / 1000ULL);
     const char *safe_tag = (tag != nullptr && tag[0] != '\0') ? tag : "UWB";
-    const char *safe_file = basename_from_path(file);
 
     if (!uwb_log_is_enabled(level, safe_tag, flag)) {
         return;
     }
 
-    printf("[%s:%d][%llu][%s][%s] ", safe_file, line, timestamp_ms, level_to_text(level), safe_tag);
+#ifdef ESP_PLATFORM
+    const auto timestamp_ms = static_cast<unsigned long>(esp_log_timestamp());
+    const int cpu = xPortGetCoreID();
+    const char *task = pcTaskGetName(nullptr);
+    flockfile(stdout);
+#else
+    const auto timestamp_ms = static_cast<unsigned long>(esp_timer_get_time() / 1000);
+    const int cpu = 0;
+    const char *task = "host";
+#endif
+    printf(TASK_LOG_PREFIX, level_to_text(level), timestamp_ms, cpu, safe_tag, task);
+    if (level == UWB_LOG_LEVEL_DEBUG) {
+        printf("[%s:%d] ", basename_from_path(file), line);
+    }
     vprintf(fmt, args);
     printf("\n");
+#ifdef ESP_PLATFORM
+    funlockfile(stdout);
+#endif
 }
 
 extern "C" void uwb_log_write(uwb_log_level_t level, uint32_t flag, const char *tag, const char *file, int line, const char *fmt, ...)

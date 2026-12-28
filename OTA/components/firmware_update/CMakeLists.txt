@@ -1,5 +1,5 @@
 set(update_requirements boot_swap_port esp_app_format bootloader_support esp_partition
-    spi_flash esp_security log console esp_system)
+    spi_flash esp_security log console esp_system utils)
 
 if(SWAP_BOARD_ROLE STREQUAL "anchor")
     list(APPEND update_requirements pi_uart)
